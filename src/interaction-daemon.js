@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createInteractionServer } from './interaction-form.js'
+import { notifyInteractionOwner } from './interaction-wake.js'
 import { checkPage, contentDigest } from './interaction-page.js'
 import { hashToken, mintToken } from './auth.js'
 import { isAlive, killTree, startTunnel } from './tunnel.js'
@@ -52,6 +53,7 @@ export async function runInteractionDaemon({
   id,
   purpose,
   html,
+  owner = null,
   ttlMinutes = 120,
   formTtlMinutes = 30,
   // At this machine only: the form listens on loopback and nothing forwards
@@ -114,6 +116,7 @@ export async function runInteractionDaemon({
   state.writeInteraction(id, {
     id,
     purpose,
+    owner,
     local: Boolean(local),
     daemonPid: ownerPid,
     createdAt,
@@ -159,6 +162,28 @@ export async function runInteractionDaemon({
     draft = { answers, revision, savedAt: Date.now() }
     patch({ draft })
   }
+
+  let wakeInFlight = false
+  const wakeTimer = setInterval(async () => {
+    if (disposed || wakeInFlight) return
+    const current = state.readInteraction(id)
+    if (!current?.owner || current.stage !== 'submitted' || current.deliveredAt || current.wakeAcceptedAt) return
+    wakeInFlight = true
+    try {
+      const result = await notifyInteractionOwner(current)
+      if (result?.status === 'accepted') {
+        const latest = state.readInteraction(id)
+        if (latest?.response?.receiptId === current.response.receiptId && latest.revision === current.revision) {
+          patch({ wakeAcceptedAt: Date.now(), wakeDelivery: result.delivery })
+          audit('session-notified', { revision: current.revision, delivery: result.delivery })
+        }
+      }
+    } catch {
+      // A disconnected host must not lose a saved answer. Retry until the
+      // original session returns, somebody reads it, or this slot expires.
+    } finally { wakeInFlight = false }
+  }, 2000)
+  wakeTimer.unref()
 
   function onSubmit({ responseId, disposition, answers, reason }) {
     // Idempotent on responseId, not on "a submission happened": a phone that
@@ -305,6 +330,9 @@ export async function runInteractionDaemon({
       pageBytes: verdict.bytes,
       warnings: verdict.warnings,
       response: null,
+      deliveredAt: null,
+      wakeAcceptedAt: null,
+      wakeDelivery: null,
       draft,
       stage: 'starting',
       stageAt: Date.now(),
@@ -414,6 +442,7 @@ export async function runInteractionDaemon({
 
   const dispose = () => {
     disposed = true
+    clearInterval(wakeTimer)
     clearTimeout(ttlTimer)
     clearInterval(pollTimer)
     process.removeListener('SIGINT', onSignal)

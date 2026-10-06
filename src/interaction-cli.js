@@ -12,6 +12,7 @@ import { secretCall as ipcCall } from './secret-client.js'
 import { isAlive, killTree, stageText } from './tunnel.js'
 import { SESSION_TOKEN_QUERY_PARAM } from './proxy.js'
 import { renderCommandHelp } from './usage.js'
+import { captureInteractionOwner } from './interaction-wake.js'
 
 // The `mp interaction` commands. The mirror image of `mp secret`: that one
 // sends the phone a form and is careful never to print what comes back, this
@@ -318,6 +319,7 @@ export function createInteractionCommands({
       join(here, 'interaction-daemon-entry.js'),
       JSON.stringify({
         id, purpose, htmlPath: pagePath, ttlMinutes: ttl, formTtlMinutes: formTtl, local: Boolean(parsed.local),
+        owner: captureInteractionOwner(),
       }),
     ], { detached: true, stdio: 'ignore', windowsHide: true })
     child.unref()

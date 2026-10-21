@@ -4,9 +4,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
 import {
-  confirmReason, hasOpenInteraction, htmlRepliesOn, readMark, recordConfirmAsk, remoteStatus, stateDir, writeMark,
+  claimPresentationTurn, confirmReason, hasOpenInteraction, htmlRepliesOn, readMark, recordConfirmAsk, remoteStatus, stateDir, writeMark,
 } from './session-mark.mjs'
 import { weigh } from './cjk.mjs'
+import { decisionReason, PREVIEW_REASON, reportReason } from './prompt-policy.mjs'
 
 // The last of three triggers, and the only one that fires after the fact.
 //
@@ -46,18 +47,10 @@ const ENUMERATED_ALL = new RegExp(ENUMERATED.source, 'gm')
 // "先写方案还是直接改？" — and a page with one button is slower than typing "好".
 const CHOOSES = /哪|选|排序|排个|优先|倾向|偏好|\bwhich\b|\bprefer|\brank|\bchoose|\bpick\b/i
 
-const REASON = 'That message asks the user to decide, and it is long enough that reading it on a phone '
-  + 'and typing an answer back is the slow way round. Turn it into a page: write one self-contained '
-  + 'HTML file with the choices as controls, run `mp interaction ask --purpose "<why>" --html <file>`, '
-  + 'hand over the printed link as a bare line, then `mp interaction wait --id <id>` and act on the '
-  + 'JSON it prints. See the mobile-preview skill for what the page must contain. '
-  + 'If this really is not a decision for them to make, say so in one line and stop.'
+const REASON = decisionReason()
 
-// A user-facing local address must never be the only preview link unless the
-// session is known to be at this computer. The agent cannot reliably tell
-// whether a Codex prompt came from the phone, so an unknown device gets a
-// remote-capable link when a page is being handed over. A reply that already
-// includes the tunnel link may mention localhost too.
+// Only a confirmed remote session requires a remote preview link. Unknown
+// device origin must not force a local user to expose a service.
 //
 // The path part is plain ASCII URL characters only. Markdown (`code`, **bold**)
 // and Chinese prose, which puts no space after a link, would otherwise run
@@ -70,13 +63,7 @@ function cleanUrl(raw) {
   return new URL(raw.replace(/[.,;:!?]+$/, ''))
 }
 
-const LOCAL_REASON = 'That message offers a localhost / 127.0.0.1 page for the user to open. '
-  + 'It only opens on this computer. Expose it first: `mp start --port <port>` '
-  + '(add `--dev` for a Vite/Webpack dev server; `mp start --serve <dir>` for plain files) and give them '
-  + 'the remote preview URL it prints as a bare line. You may also include the local URL for this computer. '
-  + 'If the local URL points at a subpage, preserve that path in the remote link. '
-  + 'For a decision page, give the first link `mp interaction ask` printed, not the 127.0.0.1 one. '
-  + 'If the address is not something for them to open — a config value, a log line — carry on.'
+const LOCAL_REASON = PREVIEW_REASON
 
 // The same page at the desk. A wall of options is no easier to weigh on a
 // monitor than on a phone — the page is what draws the comparison and turns
@@ -91,7 +78,7 @@ const LOCAL_REASON = 'That message offers a localhost / 127.0.0.1 page for the u
 const LOCAL_DECISION_HINT = 'mobile-preview：上面这条像是要你在几个选项里挑。想在页面上选，回复「做成页面」即可。'
   + ' / This looks like a choice for you — reply "make it a page" to get one.'
 
-const CONFIRM_LEAD = 'This reply ends with a substantial decision for the user.'
+const CONFIRM_LEAD = 'This reply needs an HTML page.'
 
 // ---- the switch: `mp html on` ----
 //
@@ -113,21 +100,8 @@ export function looksLikeAComplexReply(message) {
   return TABLE.test(text) || (text.match(HEADING) || []).length >= 3
 }
 
-const REPORT_WHAT = 'The user has turned on HTML replies (`mp html on`), and that reply is long and structured '
-  + 'enough to read better as a page. Write the same content as one self-contained HTML file (inline CSS, no '
-  + 'external resources) in the system temp directory — draw what can be drawn: tables as tables, comparisons '
-  + 'as bars or side-by-side cards, flows as boxes and arrows, detail folded into <details>. '
-
-const REPORT_LOCAL = `${REPORT_WHAT}The user is at this computer: show the file with your host's own way of `
-  + 'rendering an HTML file if it has one (e.g. a send-file tool with display "render"), otherwise give its '
-  + 'absolute path as a link. '
-
-const REPORT_REMOTE = `${REPORT_WHAT}The user may not be at this computer: serve its directory with `
-  + '`mp start --serve <dir>` and give the preview URL it prints as a bare line. '
-
-const REPORT_TAIL = 'Then end the turn with a two- or three-line summary and the link — not the full reply again. '
-  + 'If this reply is not worth a page (mostly code to copy, a log, a quick answer that happens to be long), '
-  + 'say so in one line and stop.'
+const REPORT_LOCAL = reportReason()
+const REPORT_REMOTE = reportReason(true)
 
 function matchingRemoteLink(text, local, env) {
   const port = Number(local.port || (local.protocol === 'https:' ? 443 : 80))
@@ -197,11 +171,8 @@ export function decide(payload, {
   // Already blocked once and re-entered: whatever the model does next, this
   // hook must not be what decides it cannot finish.
   if (payload?.stop_hook_active) return null
-  // A user-facing page link must work on another device unless this session
-  // is known to be at this computer: a local user told where their dev server
-  // is must not be pushed into opening a public tunnel. Preview links do not
-  // use the decision retry budget.
-  if (!local && handsOverLocalAddress(payload?.last_assistant_message, env)) {
+  // Unknown is not remote. Keep the preview guard for confirmed remote users.
+  if (remote && !local && handsOverLocalAddress(payload?.last_assistant_message, env)) {
     return { block: LOCAL_REASON, kind: 'preview' }
   }
   // The model did open a page — the message is describing it, not replacing
@@ -210,15 +181,14 @@ export function decide(payload, {
   const message = payload?.last_assistant_message
   if (looksLikeAnUnansweredDecision(message)) {
     if (blocks >= MAX_BLOCKS) return null
-    if (!confirmed) return { block: confirmReason(payload?.session_id, CONFIRM_LEAD), kind: 'confirm' }
     if (remote) return { block: REASON, kind: 'decision' }
     if (local) return { hint: LOCAL_DECISION_HINT, kind: 'hint' }
-    return null
   }
   // Not budgeted like a decision: the user asked for this, and
   // stop_hook_active already keeps it from arguing with its own answer.
   if (html && looksLikeAComplexReply(message)) {
-    return { block: (local ? REPORT_LOCAL : REPORT_REMOTE) + REPORT_TAIL, kind: 'report' }
+    if (!confirmed) return { block: confirmReason(payload?.session_id, CONFIRM_LEAD), kind: 'confirm' }
+    return { block: remote ? REPORT_REMOTE : REPORT_LOCAL, kind: 'report' }
   }
   return null
 }
@@ -235,6 +205,10 @@ async function main() {
     html: htmlRepliesOn(),
   })
   if (!verdict) return
+  // A localhost link sent to a confirmed remote user does not open at all, so
+  // the preview guard is not a presentation preference and never shares the
+  // per-turn budget; stop_hook_active alone keeps it from looping.
+  if (verdict.kind !== 'preview' && !claimPresentationTurn(payload)) return
 
   // A hint shares the budget: ignored twice, it has said what it had to say.
   if (verdict.kind === 'decision' || verdict.kind === 'hint') {

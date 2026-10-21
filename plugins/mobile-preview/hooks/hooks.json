@@ -1,5 +1,5 @@
 {
-  "description": "SessionStart records Happy sessions. UserPromptSubmit remembers an exact remote/local answer after the hooks ask for confirmation. PreToolUse protects secret handling and routes substantial decisions after confirmation. Stop asks for a remote-capable mp link whenever a reply hands the user a localhost page, unless the session is known to be local; for long unanswered decisions it first confirms an unknown session mode (at most twice per session), then asks for an mp interaction page when remote, and only shows the user a one-line hint (no block) when local; with `mp html on` it also sends back long structured replies to be written as an HTML page. SessionStart states that rule up front while the switch is on.",
+  "description": "Quiet secret checks; compact, deduplicated session hints; at most one presentation correction per known user turn. Follow the current project's task, stack and UI conventions. Unknown origin never forces a tunnel.",
   "hooks": {
     "SessionStart": [
       {
@@ -25,7 +25,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell",
+        "matcher": "^(Bash|PowerShell)$",
         "hooks": [
           {
             "type": "command",
@@ -35,7 +35,7 @@
         ]
       },
       {
-        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Grep",
+        "matcher": "^(Read|Edit|Write|MultiEdit|NotebookEdit|Grep)$",
         "hooks": [
           {
             "type": "command",
@@ -45,7 +45,7 @@
         ]
       },
       {
-        "matcher": "AskUserQuestion|request_user_input",
+        "matcher": "^(AskUserQuestion|request_user_input(_async)?)$",
         "hooks": [
           {
             "type": "command",

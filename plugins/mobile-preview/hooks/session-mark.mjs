@@ -1,7 +1,9 @@
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { SCOPE } from './prompt-policy.mjs'
 
 // What the triggers share: one note per session, initialized by SessionStart
 // and updated when the user confirms whether this session is remote.
@@ -69,6 +71,38 @@ export function writeMark(sessionId, patch, env = process.env) {
     return null
   }
   return next
+}
+
+// Share one presentation correction across question/Stop hooks per user turn.
+// Keep only one digest, never prompt text or growing history. This budget is
+// deliberately not used by secret protection or by the remote preview guard
+// (an unreachable link is wrong, not merely badly presented).
+// The host turn id wins; otherwise the UserPromptSubmit marker, which stores
+// that same id when the host provides one, so mixed events agree.
+export function claimPresentationTurn(payload, env = process.env) {
+  const file = markPath(payload?.session_id, env)
+  if (!file) return true
+  const initial = readMark(payload.session_id, env)
+  const turn = payload?.turn_id ?? initial?.presentationTurn
+  if (!turn) return true
+  // Concurrent question calls must not both claim the turn. A crashed hook's
+  // empty lock can be reclaimed after 30s (well beyond the 10s hook timeout).
+  const lock = `${file}.presentation-lock`
+  try {
+    mkdirSync(sessionsDir(env), { recursive: true })
+    if (existsSync(lock) && Date.now() - statSync(lock).mtimeMs > 30_000) rmdirSync(lock)
+    mkdirSync(lock)
+  } catch {
+    return false
+  }
+  try {
+    const mark = readMark(payload.session_id, env)
+    const key = createHash('sha256').update(JSON.stringify([turn, payload?.cwd ?? ''])).digest('hex')
+    if (mark?.lastPresentationTurn === key) return false
+    return Boolean(writeMark(payload.session_id, { lastPresentationTurn: key }, env))
+  } finally {
+    try { rmdirSync(lock) } catch { /* Presentation can safely stay silent. */ }
+  }
 }
 
 // Sessions end without telling anyone, so nothing would ever delete these.
@@ -228,13 +262,9 @@ export function recordConfirmAsk(sessionId, mark, env = process.env) {
 // session, so a bare `mp remote on` has nothing to key the choice by.
 export function confirmReason(sessionId, lead) {
   const session = markPath(sessionId, process.env) ? ` --session ${sessionId}` : ''
-  return `${lead} Before presenting it, ask one short question in chat: `
-    + '"Are you using this session from a phone or other remote device? Reply 远端 or 本机." '
-    + 'End the turn after asking; do not use an asynchronous question tool, so the answer starts a new turn. '
-    + 'The UserPromptSubmit hook remembers either exact reply for this session. If it does not, '
-    + `run \`mp remote on${session}\` for 远端 or \`mp remote off${session}\` for 本机. `
-    + 'Then present the decision: use `mp interaction ask` if remote, or the normal chat question if local. '
-    + 'Do not infer the device from this prompt.'
+  return `${lead} Device unknown: ask in chat "Are you using this session from a phone or other remote device? Reply only 远端 or 本机." and end the turn; do not use an asynchronous question tool. `
+    + `The next exact reply is saved; fallback: \`mp remote on${session}\` / \`mp remote off${session}\`. `
+    + `Do not infer remote mode or open a tunnel. ${SCOPE}`
 }
 
 export function isRemoteNow(mark, env = process.env) {

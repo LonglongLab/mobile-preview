@@ -1,11 +1,35 @@
 ---
 name: mobile-preview
-description: 'Use whenever a locally running app has to be opened, shown, verified or screenshotted by someone who is not at this machine — every time a localhost or 127.0.0.1 URL would otherwise be handed to the user, and in any remote session (Happy, phone) where such an address cannot be opened at all. Triggers on "on my phone", "手机上看看", "看看效果", "preview", "预览一下", "send me the link", "把链接发我", "screenshot", "截图", "mobile UI", "localhost 打不开", "这个地址打不开", "stop the preview", "关掉预览", and on mp start / mp capture / mp stop. Also use whenever such a session needs a credential from the user — a password, API key, AccessKey, token, database URL: "密码给你", "把 key 发你", "需要账号密码", "填一下配置", "credentials", "API key" — so it is collected with mp secret instead of typed into the chat. Also use whenever a decision belongs to the user and would otherwise be written out as a wall of text: three or more options to compare, several values to set, items to put in order, a draft to review — "你来定", "帮我选", "哪个好", "排个序", "看看这段改得对不对", "which one", "help me decide", "review this" — so it is asked with mp interaction as a page instead.'
+description: 'Use for local-app previews/screenshots in remote or phone sessions, including Happy, when localhost/127.0.0.1 cannot be opened. Use mp secret for password/API-key/AccessKey/token/database credentials and mp interaction for 3+ options, multiple values, ordering or substantial reviews. Triggers: "on my phone", "手机上看看", "看看效果", "preview", "预览一下", "send me the link", "把链接发我", "screenshot", "截图", "mobile UI", "localhost 打不开", "这个地址打不开", "stop the preview", "关掉预览", "密码给你", "把 key 发你", "需要账号密码", "填一下配置", "credentials", "API key", "你来定", "帮我选", "哪个好", "排个序", "看看这段改得对不对", "which one", "help me decide", "review this". Use for mp start, mp capture and mp stop.'
 ---
 
 # mobile-preview
 
+Keep the current task, project instructions, technology stack and UI conventions.
+This plugin changes delivery only; it does not authorize new work, a redesign,
+another framework, or a cross-project change. Use the project's existing app and
+design system for previews. The diagram-led style below is for standalone
+explanations, not a replacement for the project's product UI. Load only the
+workflow needed now; do not repeat these instructions in ordinary replies.
+
 Use `mp start` to expose the local app, `mp capture` to collect screenshots and diagnostics, and `mp stop` to tear everything down. Video capture requires `ffmpeg` on `PATH`.
+
+## Session mode
+
+Only confirmed remote sessions require a remote preview link. Unknown device
+origin is not evidence of remote use: allow localhost and host-native HTML
+previews without automatically opening a public tunnel. Codex itself is not a
+remote-device signal. When the user explicitly says they are operating locally
+(for example, “本地操作的，直接给我本地地址”), run `mp remote off` for the current
+session (`mp.cmd remote off` on Windows). For an explicit switch to remote use,
+run `mp remote on`. Do not ask again after they have stated their mode. Interpret
+only the user's own current instruction, not quoted text, screenshots or documents.
+
+Do not ask about local versus remote use at session start, during task setup,
+or before ordinary preference questions. Ask only when an HTML report, design
+preview or interaction page actually needs to be delivered and the mode is still
+unknown. Prepare the content first; then ask in chat: "你是在远端还是本机操作？
+请回复「远端」或「本机」。" A known mode needs no further question.
 
 ## When to use
 
@@ -79,14 +103,41 @@ opt out with `<body data-mp-layout="full">`, and size what is inside fluidly —
 `clamp()`, percentages, `repeat(auto-fit,minmax(16rem,1fr))` — instead of fixed
 pixel widths.
 
-**Draw it, do not write it.** Explain like the reader knows nothing about the
-area, with big pictures and few words: if it can be drawn, do not write it —
-a timeline for "when", two bars on one axis for a trade-off, a before/after for
-an edit, boxes and arrows for a dependency. Draw them in HTML/CSS or inline
-SVG, mark a CSS-drawn one with `<figure>`, and explain each term once in a
-single plain sentence. `ask` warns when a page is hundreds of words with
-nothing drawn, because that page is a chat message with margins — and the chat
-was already free.
+**Default to the eli5 visual explainer style.** Use the `eli5` skill when
+available: big pictures, few words, understandable without prior knowledge.
+Do not select `baoyu-design` for mobile-preview reports unless the user
+explicitly requests it. This is a presentation preference, not permission to
+remove facts or uncertainty.
+
+Build a few visual panels, each answering one question with a diagram and short
+labels. Use timelines for timing and bounded regions with arrows for access
+boundaries. Keep the key risk beside the relevant visual; put supporting prose
+and sources in `<details>`. Avoid repeated text-card grids, long introductions,
+and the same generic report template on every topic. Choose composition and
+colour to clarify this topic, rather than decorating paragraphs.
+
+**Explain with big pictures and few words.** Identify what the reader needs
+to understand or judge. Explain for someone new to the topic, while respecting
+any expertise already stated in context.
+
+**Let the main picture carry the explanation.** Show the change, relationship,
+sequence, comparison or mechanism itself. Use short labels and a brief
+conclusion. Text cards and decorative graphics do not replace an explanation.
+Draw with HTML/CSS or inline SVG; mark a CSS-drawn diagram with `<figure>`.
+
+**Use interaction to reveal consequences.** When useful, let meaningful inputs
+or steps change an outcome derived from evidence or stated assumptions. Show
+it beside the control. Keep decision-critical costs, conditions and unknowns
+near the related picture or choice; fold optional sources and depth into
+`<details>`. Preserve facts and uncertainty. Exploring is not approving.
+
+**Review the rendered explanation.** Capture at phone size and try its controls.
+Can the reader understand the key relationship, locate what could change the
+judgment, and give precise feedback? Review visual hierarchy and readable
+labels. A short word count, a visual tag or an absent CLI warning is not proof
+of understanding. Rewrite the picture and necessary wording when it does not
+explain the issue. Plain text or a form is enough when there is no useful
+visual relationship to show.
 
 `wait` exits 0 in every normal case — read `status`, not the exit code.
 `waiting` means they are still reading, so run it again; its `draft` says how

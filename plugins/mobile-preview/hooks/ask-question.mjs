@@ -2,9 +2,10 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
 import {
-  confirmReason, readMark, recordConfirmAsk, remoteStatus,
+  claimPresentationTurn, confirmReason, readMark, recordConfirmAsk, remoteStatus,
 } from './session-mark.mjs'
 import { weigh } from './cjk.mjs'
+import { decisionReason } from './prompt-policy.mjs'
 
 // The second of three triggers, and the most precise one: the model has
 // already decided it needs the person, and is about to put the question in
@@ -38,19 +39,10 @@ const LOCAL_EXPLAINED_OPTIONS = 450
 const LOCAL_LONG = 900
 
 
-const REASON = 'This question is large enough that answering it in the chat means reading a wall of text. '
-  + 'Put it on a page instead: write one self-contained HTML file and run '
-  + '`mp interaction ask --purpose "<why>" --html <file>`, hand over the printed link as a bare line, '
-  + 'then `mp interaction wait --id <id>` and act on the JSON it prints. '
-  + 'See the mobile-preview skill for what the page must contain.'
+const REASON = decisionReason()
+const LOCAL_REASON = decisionReason(true)
 
-const LOCAL_REASON = 'This question is large enough that weighing it in a chat picker means reading a wall of text. '
-  + 'The user is at this computer, so put it on a local page: write one self-contained HTML file and run '
-  + '`mp interaction ask --local --purpose "<why>" --html <file>`, hand over the 127.0.0.1 link it prints '
-  + '(and open it in your browser pane if you have one), then `mp interaction wait --id <id>` and act on the '
-  + 'JSON it prints. See the mobile-preview skill for what the page must contain.'
-
-const CONFIRM_LEAD = 'This is a large decision for the user.'
+const CONFIRM_LEAD = 'This decision needs an HTML interaction page.'
 
 function strings(value, depth = 0) {
   if (depth > 4) return []
@@ -95,10 +87,12 @@ export function decide({ tool_name: tool, tool_input: input, session_id: session
   const tooMuchToRead = s.load > LONG
   if (!tooMuchToCompare && !tooManyAtOnce && !tooMuchToRead) return null
 
-  if (!confirmed) return { deny: confirmReason(sessionId, CONFIRM_LEAD), shape: s, kind: 'confirm' }
   if (remote) return { deny: REASON, shape: s }
-  if (!local) return null
   const heavy = (s.maxOptions >= MANY_OPTIONS && s.heaviestOptions > LOCAL_EXPLAINED_OPTIONS) || s.load > LOCAL_LONG
+  // Unknown device origin must not turn ordinary preference questions into
+  // device setup. Ask only once this needs a page even at the desk.
+  if (!confirmed && heavy) return { deny: confirmReason(sessionId, CONFIRM_LEAD), shape: s, kind: 'confirm' }
+  if (!local) return null
   return heavy ? { deny: LOCAL_REASON, shape: s, kind: 'local' } : null
 }
 
@@ -109,6 +103,10 @@ async function main() {
   const mark = readMark(payload?.session_id)
   const verdict = decide(payload, remoteStatus(mark))
   if (!verdict) return
+  // At most one correction per user turn. No session cap here: the model is
+  // about to put a wall of text in front of the user, and the per-turn claim
+  // already keeps this from nagging. Stop keeps its own after-the-fact cap.
+  if (!claimPresentationTurn(payload)) return
 
   if (verdict.kind === 'confirm') recordConfirmAsk(payload.session_id, mark)
 

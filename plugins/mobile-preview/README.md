@@ -61,6 +61,24 @@ half a second after load.
 
 ## Remote sessions
 
+Hook runs are not context injections: successful checks print nothing. Session
+hints total at most 2,000 characters (remote + HTML mode), and ordinary resumes
+do not repeat unchanged hints. Compaction, clear and fork restore them; changed
+settings, project directory or hint text refresh them. The full skill is loaded
+only when needed. Hints preserve the current task, stack and project UI; diagram
+styling applies to mp pages (decision pages and HTML reports), not the
+application's UI. SessionStart only treats a session as remote from Happy
+detection or the user's manual choice; the desktop app's per-message phone flag
+is read later in the turn, never at session start.
+
+Question and Stop hooks share one presentation correction per known user turn
+(host turn id, or a UserPromptSubmit marker that reuses the host turn id when
+there is one). The question hook has no per-session cap. The Stop hook's
+after-the-fact decision corrections keep a two-per-session cap that resume does
+not reset. Two checks are never silenced by these presentation limits: secret
+protection, and the remote preview guard (a localhost link for a confirmed
+remote user does not open, so it is corrected in every turn).
+
 The plugin also installs a `SessionStart` hook (`hooks/hooks.json` →
 `hooks/session-start.mjs`), which Claude Code and Codex both pick up. In a
 session started through Happy — where the user is on a phone and `localhost`
@@ -79,7 +97,9 @@ question carrying three explained options or two substantial ones, and a `Stop`
 hook that catches a long message ending in a question when no page is open. On
 Codex the second matters more than the first — that host's own instructions
 steer a must-answer question into prose instead of a tool call. If the device
-is unknown, they ask one short confirmation first. The exact answer `远端` or
+is unknown, ordinary preference questions pass through. Never ask about devices
+at session start; ask only when HTML delivery is needed and the mode is still
+unknown. The exact answer `远端` or
 `本机` is saved by a `UserPromptSubmit` hook; `mp remote on/off` can save it
 explicitly. Later decision hooks read that session choice: remote gets an
 `mp interaction` page, local the same page with `--local`.
@@ -97,10 +117,9 @@ late hooks only, never at the start of a turn.
 
 Codex Remote has no reliable per-message sender marker available to the
 plugin. The manual choice fills that gap for substantial decisions. Preview
-links do not depend on it: the `Stop` hook requires an `mp` link whenever the
-reply hands the user a localhost page, even in a local session. A local link
-may be included as well. The hook does not spend its two decision-page retry
-attempts on preview links.
+links only require an `mp` link when remote use is confirmed. Local and unknown
+sessions may use localhost or the host's native viewer. Preview corrections
+spend neither the two decision-page attempts nor the per-turn correction cap.
 
 **Codex will not run the hook until you trust it.** New and modified hooks are
 reviewed at startup in the Codex TUI; until then they are skipped silently.

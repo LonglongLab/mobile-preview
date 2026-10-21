@@ -1,4 +1,5 @@
 import process from 'node:process'
+import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
 import { readMark, writeMark } from './session-mark.mjs'
@@ -35,13 +36,20 @@ export function rememberConfirmation(payload, env = process.env) {
 
 async function main() {
   const payload = await readPayload()
+  // A host-independent turn marker; no prompt content is persisted. Reusing
+  // the host's turn id keeps later events that do and do not carry `turn_id`
+  // on the same key, so one turn cannot be corrected twice.
+  if (payload?.session_id) {
+    const turn = typeof payload.turn_id === 'string' && payload.turn_id ? payload.turn_id : randomUUID()
+    writeMark(payload.session_id, { presentationTurn: turn })
+  }
   const saved = payload && rememberConfirmation(payload)
   if (!saved) return
   const mode = saved.manualRemote ? 'remote' : 'local'
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'UserPromptSubmit',
-      additionalContext: `The user confirmed ${mode} mode for this session. Continue the decision you were preparing; use mp interaction for a substantial remote decision, or the normal chat question when local.`,
+      additionalContext: `User confirmed ${mode} mode. Continue the current task; use mp interaction for a substantial remote decision, normal chat when local.`,
     },
   }) + '\n')
 }

@@ -394,25 +394,26 @@ test('hook 进程真的会输出 deny，且带上理由', () => {
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /mp interaction ask/)
 })
 
-test('没有会话标记时，大问题先请用户确认一次设备', () => {
+test('没有会话标记时，普通设计偏好问题不触发设备确认', () => {
   const env = tempEnv()
   const res = runHook('ask-question.mjs', { session_id: 's-unknown', ...bigChoice }, env)
 
   assert.equal(res.status, 0, res.stderr)
-  assert.match(JSON.parse(res.stdout).hookSpecificOutput.permissionDecisionReason, /mp remote on/)
+  assert.equal(res.stdout.trim(), '')
+  assert.equal(readMark('s-unknown', env)?.awaitingManualRemote, undefined)
 })
 
-test('未确认设备时，大问题先问一次；确认本机后安静，确认远端后开交互页', () => {
+test('确需 HTML 交互页时才确认未知设备，已知模式直接使用对应页面', () => {
   const env = tempEnv()
   writeMark('s-choice', { remote: false }, env)
-  const input = { session_id: 's-choice', ...bigChoice }
+  const input = { session_id: 's-choice', ...essayChoice }
   const unknown = runHook('ask-question.mjs', input, env)
   assert.equal(unknown.status, 0, unknown.stderr)
   assert.match(JSON.parse(unknown.stdout).hookSpecificOutput.permissionDecisionReason, /mp remote on/)
   assert.equal(readMark('s-choice', env).awaitingManualRemote, true)
 
   writeMark('s-choice', { manualRemote: false }, env)
-  assert.equal(runHook('ask-question.mjs', input, env).stdout.trim(), '')
+  assert.match(JSON.parse(runHook('ask-question.mjs', input, env).stdout).hookSpecificOutput.permissionDecisionReason, /mp interaction ask --local/)
   writeMark('s-choice', { manualRemote: true }, env)
   assert.match(JSON.parse(runHook('ask-question.mjs', input, env).stdout).hookSpecificOutput.permissionDecisionReason, /mp interaction ask/)
 })
@@ -429,7 +430,7 @@ test('长篇写完又以问题结尾的回合，会被拦下要求改成页面',
   const v = stopDecide({ last_assistant_message: LONG }, { remote: true })
   assert.ok(v)
   assert.match(v.block, /mp interaction ask/)
-  assert.match(v.block, /If this really is not a decision/, '给一条退出的路，否则模型会被卡住')
+  assert.match(v.block, /If not a decision.*keep chat/, '给一条退出的路，否则模型会被卡住')
 })
 
 test('短消息、不问问题的长消息都不拦', () => {
@@ -471,14 +472,14 @@ test('本地会话不拦，已经拦过两次也不再拦', () => {
   assert.equal(stopDecide({ last_assistant_message: LONG }, { remote: true, blocks: 2 }), null)
 })
 
-test('未确认设备时，长篇决策只要求一次人工确认', () => {
+test('未要求 HTML 时，未知设备的长篇决策不触发设备确认', () => {
   const env = tempEnv()
   writeMark('s-confirm', { remote: false, blocks: 0 }, env)
   const first = runHook('stop.mjs', { session_id: 's-confirm', last_assistant_message: LONG }, env)
   assert.equal(first.status, 0, first.stderr)
-  assert.match(JSON.parse(first.stdout).reason, /mp remote on/)
+  assert.equal(first.stdout.trim(), '')
   assert.equal(readMark('s-confirm', env).blocks, 0, '确认问题不应耗掉决策页兜底次数')
-  assert.equal(readMark('s-confirm', env).awaitingManualRemote, true)
+  assert.equal(readMark('s-confirm', env).awaitingManualRemote, undefined)
 
   writeMark('s-confirm', { manualRemote: false }, env)
   const local = runHook('stop.mjs', { session_id: 's-confirm', last_assistant_message: LONG }, env)
@@ -578,7 +579,7 @@ test('人在手机上，回复里递的是 localhost 地址——拦下，让它
   const v = stopDecide({ last_assistant_message: '改好了，打开 http://localhost:5173/settings 看看。' }, { remote: true })
   assert.ok(v)
   assert.match(v.block, /mp start --port/)
-  assert.match(v.block, /carry on/, '给一条退出的路：地址可能只是配置里的一个值')
+  assert.match(v.block, /Ignore localhost in.*config/, '给一条退出的路：地址可能只是配置里的一个值')
   assert.ok(stopDecide({ last_assistant_message: '在 http://127.0.0.1:8022/ 上' }, { remote: true }))
 })
 
@@ -590,7 +591,7 @@ test('localhost 这条：人在电脑前、同时给了隧道链接、页面开�
     expiresAt: Date.now() + 60_000,
   }))
   const msg = '打开 http://localhost:5173 看看'
-  assert.ok(stopDecide({ last_assistant_message: msg }, { remote: false }), '设备未知或本机也要附远程可用链接')
+  assert.equal(stopDecide({ last_assistant_message: msg }, { remote: false }), null, '设备未知不能强制开隧道')
   assert.equal(stopDecide({
     last_assistant_message: `手机上点这个：\nhttps://abc-def.trycloudflare.com/?__mp_token=x\n本机是 http://127.0.0.1:6553/`,
   }, { remote: true, env }), null)
@@ -637,9 +638,9 @@ test('interaction 页面只认同一个表单端口与 token 的远程链接', (
   assert.equal(handsOverLocalAddress('http://127.0.0.1:8124/ https://decision.trycloudflare.com/?__mp_token=answer-token', env), true)
 })
 
-test('可打开的 localhost 链接不消耗长篇决策次数；设备未知时第三次预览也会被拦', () => {
+test('可打开的 localhost 链接不消耗长篇决策次数；确认远程时第三次预览也会被拦', () => {
   const env = tempEnv()
-  writeMark('s-preview', { remote: false, blocks: 0 }, env)
+  writeMark('s-preview', { remote: true, blocks: 0 }, env)
   for (let i = 0; i < 3; i += 1) {
     const res = runHook('stop.mjs', { session_id: 's-preview', last_assistant_message: `打开 http://localhost:${5100 + i}/` }, env)
     assert.equal(res.status, 0, res.stderr)
@@ -688,21 +689,18 @@ test('hooks.json 把两个新触发挂在对的事件上，指向真实存在的
 
   // 原来那条 Bash|PowerShell 的 deny 不能被挤掉。
   const secret = hooks.hooks.PreToolUse.find((e) => /pre-tool-use/.test(e.hooks[0].command))
-  assert.equal(secret.matcher, 'Bash|PowerShell')
+  for (const name of ['Bash', 'PowerShell']) assert.ok(new RegExp(secret.matcher).test(name))
 
   for (const file of ['ask-question.mjs', 'stop.mjs', 'manual-confirm.mjs', 'session-mark.mjs', 'hook-io.mjs']) {
     assert.ok(existsSync(join(HOOKS, file)), `hooks.json 指向的 ${file} 必须存在`)
   }
 })
 
-test('注入的文字里要有「页面得画出来」这条——它决定页面值不值得开', () => {
-  assert.match(REMOTE_CONTEXT, /draw/i)
-  assert.match(REMOTE_CONTEXT, /SVG/i, '得说清用什么画，否则模型会去找图片素材')
-  assert.match(
-    REMOTE_CONTEXT,
-    /wall of text/i,
-    '只读注入的模型不会去加载 skill；这条要是只写在 skill 里，等于没写',
-  )
+test('会话提示保留大图少字方向，并要求在第一张页面前加载完整 skill', () => {
+  assert.match(REMOTE_CONTEXT, /skill before your first page/i)
+  assert.match(REMOTE_CONTEXT, /big pictures and few\s+words/i)
+  assert.match(REMOTE_CONTEXT, /main picture show the relationship/i)
+  assert.match(REMOTE_CONTEXT, /decision-critical limits visible/i)
 })
 
 test('中文的长篇和英文的长篇被同等对待——不然这道兜底对中文用户等于没装', () => {
@@ -759,14 +757,16 @@ test('明确在本机的会话不再为 localhost 被推去开公网隧道', () 
 test('设备确认最多问两次，之后不再问；兜底命令带上会话 id', () => {
   const env = tempEnv()
   writeMark('s-ask', { remote: false }, env)
-  const input = { session_id: 's-ask', ...bigChoice }
+  const input = { session_id: 's-ask', ...essayChoice }
   const first = runHook('ask-question.mjs', input, env)
   assert.match(JSON.parse(first.stdout).hookSpecificOutput.permissionDecisionReason, /mp remote on --session s-ask/)
-  const second = runHook('stop.mjs', { session_id: 's-ask', last_assistant_message: LONG }, env)
+  writeSettings({ htmlReplies: true }, env)
+  const second = runHook('stop.mjs', { session_id: 's-ask', last_assistant_message: REPORT }, env)
   assert.match(JSON.parse(second.stdout).reason, /mp remote off --session s-ask/)
   assert.equal(readMark('s-ask', env).confirmAsks, 2)
   assert.equal(runHook('ask-question.mjs', input, env).stdout.trim(), '')
-  assert.equal(runHook('stop.mjs', { session_id: 's-ask', last_assistant_message: LONG }, env).stdout.trim(), '')
+  const afterCap = runHook('stop.mjs', { session_id: 's-ask', last_assistant_message: REPORT }, env)
+  assert.doesNotMatch(afterCap.stdout, /Device unknown|mp remote on|mp remote off/)
   assert.deepEqual(remoteStatus(readMark('s-ask', env), env), { remote: false, confirmed: true, local: false })
 })
 
@@ -895,4 +895,27 @@ test('开关打开时 SessionStart 在本地会话里也注入 HTML 规则；关
     const known = COMMANDS[name] || COMMANDS[name.split(' ')[0]] || commandGroup(name.split(' ')[0]).length
     assert.ok(known, `hook 教了 mp ${name}，但 CLI 没有这个子命令`)
   }
+})
+
+test('Codex 未知来源连续交付本地链接不触发远程钩子，显式切换后生效', () => {
+  const env = tempEnv()
+  const payload = { session_id: 'codex-origin', last_assistant_message: '打开 http://localhost:5173/' }
+  for (let i = 0; i < 3; i += 1) {
+    const result = runHook('stop.mjs', payload, env)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.trim(), '')
+  }
+  writeMark(payload.session_id, { manualRemote: true }, env)
+  assert.match(JSON.parse(runHook('stop.mjs', payload, env).stdout).reason, /mp start/)
+  writeMark(payload.session_id, { manualRemote: false }, env)
+  assert.equal(runHook('stop.mjs', payload, env).stdout.trim(), '')
+})
+
+test('确需 HTML 报告时确认未知设备，不自动要求公网隧道', () => {
+  const message = '# A\n' + '说明'.repeat(900) + '\n## B\n## C\n'
+  const verdict = stopDecide({ last_assistant_message: message }, { html: true, confirmed: false })
+  assert.equal(verdict.kind, 'confirm')
+  assert.match(verdict.block, /HTML page/)
+  assert.match(verdict.block, /mp remote on/)
+  assert.doesNotMatch(verdict.block, /mp start --serve/)
 })

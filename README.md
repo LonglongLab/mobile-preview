@@ -30,6 +30,10 @@ own — the person on the phone types "看看效果" or "send me the link", not 
 
 ## Install
 
+**Windows PowerShell: type `mp.cmd`, not `mp`** — there `mp` is the built-in alias for
+`Move-ItemProperty`, and it will prompt for a `Name` instead of running anything. CMD, Git Bash,
+macOS and Linux use plain `mp`.
+
 ```bash
 npm i -g mobile-preview-cli
 npx playwright install chromium
@@ -38,8 +42,7 @@ mp doctor
 ```
 
 `mp doctor` checks all four prerequisites separately and prints the command that fixes
-whatever is missing. In Windows PowerShell the command is `mp.cmd` — there, `mp` is the
-built-in alias for `Move-ItemProperty`. From a clone instead: `npm install && npm link`.
+whatever is missing. From a clone instead: `npm install && npm link`.
 
 The npm package is **`mobile-preview-cli`**; the command it installs is `mp`.
 
@@ -197,8 +200,9 @@ that has already been answered does not count: it outlives the answer by its
 whole TTL, and counting it would silence this hook for the rest of the
 afternoon. Those tokens are already spent, which is why it is third; it gives
 up after twice in a session rather than arguing with a model that has a reason
-to write that way. When the session mode is unknown, either decision hook first
-asks the user one short question. An exact `远端` or `本机` reply is saved by a
+to write that way. Never ask about devices at session start or before ordinary
+preference questions. Only when HTML delivery is needed and the mode is still
+unknown, ask one short device question. An exact `远端` or `本机` reply is saved by a
 `UserPromptSubmit` hook; `mp remote on/off` also saves the choice. A confirmed
 remote session gets an `mp interaction` page; a confirmed local one gets the
 same page with `--local` — served on 127.0.0.1, no tunnel — with a higher bar

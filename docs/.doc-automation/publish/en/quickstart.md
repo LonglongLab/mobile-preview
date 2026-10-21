@@ -42,7 +42,7 @@ Start: a terminal you can type commands into, any working directory.
 2. Install the browser used for screenshots: `npx playwright install chromium`.
 3. Install the tunnel client: `winget install --id Cloudflare.cloudflared` on Windows,
    `brew install cloudflared` on macOS.
-4. Close this terminal, **open a new one**, and run `mp doctor`.
+4. Close this terminal, **open a new one**, and run `mp doctor` — **in Windows PowerShell, `mp.cmd doctor`**: there `mp` is an alias for `Move-ItemProperty`, and the same goes for every command after this one.
    - Expected: four lines print `ok`, and the last line reads
      `Everything mp needs is present.` (evidence E008).
 

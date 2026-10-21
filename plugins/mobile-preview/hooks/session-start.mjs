@@ -18,10 +18,12 @@
 // Only the detection differs, and that is handled below.
 
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
-import { htmlRepliesOn, pruneMarks, writeMark } from './session-mark.mjs'
+import { htmlRepliesOn, pruneMarks, readMark, writeMark } from './session-mark.mjs'
+import { PAGE_STYLE, SCOPE } from './prompt-policy.mjs'
 
 // Happy runs Claude Code out of its own npm package, so the SDK binary path is
 // the marker that survives every launch mode we have seen. HAPPY_* variables
@@ -117,61 +119,57 @@ export function detectRemoteSession(env = process.env, options = {}) {
 }
 
 export const REMOTE_CONTEXT = `<mobile-preview>
-This session was started through Happy, so the person you are answering is
-almost certainly on a phone rather than at this machine. For them a
-http://localhost:<port> or http://127.0.0.1:<port> address is not a link that
-can be opened: on their device it resolves to the phone itself.
-
-So, in this session:
-
-- Never hand over a local address as the answer. Expose it first with
-  \`mp start --port <port>\` (add \`--dev\` for a Vite/Webpack dev server) and
-  return the preview URL it prints as a bare line of its own — not in a code
-  block, which many phone clients render unselectable.
-- When you need to look at the page yourself, use \`mp capture\`, rather than
-  asking the user to open a browser they do not have.
-- When the task needs a credential — a password, an access key, a token, a
-  database URL — never ask them to paste it into the chat. Run
-  \`mp secret ask --purpose "<why>" --field NAME --use "<command>"\`, hand over
-  the link the same bare way, then \`mp secret wait\` and
-  \`mp secret run -- <command>\`. No command prints a value; do not look for one.
-- When the answer you need is a choice among three or more options, two or more
-  values, an ordering, or a review of more than a screen of content, do not
-  write it out in the chat. Put it on a page: one self-contained HTML file,
-  \`mp interaction ask --purpose "<why>" --html <file>\`, hand over the link the
-  same bare way, then \`mp interaction wait --id <id>\` and act on the JSON. A
-  single yes/no stays in the chat.
-- That page must do what a chat cannot: **draw** the comparison, the order, the
-  before and after — HTML/CSS boxes or inline SVG, few words. Paragraphs in a
-  nicer font are still a wall of text. Load the skill before your first one.
-- \`mp interaction wait\` printing status "waiting" means they are still
-  reading — run it again; "expired_link" means reopen it with \`--id <id>\`.
-- Load the mobile-preview skill for anything else: prerequisites, a blank
-  preview, the page contract, lifetimes, safety.
-- If a turn has nothing to do with a local app, a credential or a decision
-  only they can make, none of this applies.
-
-In Windows PowerShell the command is \`mp.cmd\`; \`mp\` there is an alias for
-Move-ItemProperty.
+Confirmed remote session: localhost links cannot reach this computer.
+${SCOPE}
+Only for requested previews, credentials or substantial user decisions, load the mobile-preview skill when needed.
+- Preview: \`mp start --port <port>\` (\`--dev\` for dev servers); share its URL as a bare line, not a code block. Inspect with \`mp capture\`.
+- Credentials: \`mp secret ask\`, \`mp secret wait\`, \`mp secret run\`; never request or print secrets in chat.
+- Decisions: three or more options, multiple values, ordering or long reviews use \`mp interaction ask\`, then \`mp interaction wait --id <id>\`; "waiting": run wait again; "expired_link": reopen with \`--id <id>\`. A single yes/no stays in chat.
+Load the skill before your first page. ${PAGE_STYLE}
+PowerShell: use \`mp.cmd\`.
 </mobile-preview>`
 
 // Only when the user ran `mp html on`, and in any session, local or not. Said
 // up front so the page is the first draft; the Stop hook catching it after
 // the fact means the same reply gets written twice.
 export const HTML_CONTEXT = `<mobile-preview-html>
-The user has asked for long, structured replies as an HTML page (\`mp html on\`).
-When a reply would run to many screens, or carry tables, several sections or a
-comparison, write it as one self-contained HTML file (inline CSS, no external
-resources) in the system temp directory instead: draw what can be drawn —
-tables as tables, trade-offs as bars or side-by-side cards, flows as boxes and
-arrows — and fold detail into <details>. Show it with the host's own way of
-rendering an HTML file if it has one, otherwise give its absolute path; if the
-user may not be at this computer, serve it with \`mp start --serve <dir>\` and
-give that link. Then say two or three lines and give the link — not the whole
-reply again. Short answers, code to copy and logs stay in the chat. A decision
-the user has to make goes on an \`mp interaction ask\` page instead
-(\`--local\` when they are at this computer).
+HTML replies are on (\`mp html on\`). ${SCOPE}
+Long structured explanations: one self-contained temp HTML file (inline CSS, no external resources). ${PAGE_STYLE}
+Use the host HTML viewer or an absolute file link; only confirmed remote delivery needs \`mp start --serve <file>\`.
+Never ask device mode at startup or for ordinary questions. Only for needed HTML, prepare it first; if mode is still unknown, ask "远端还是本机？" before delivery.
+Reply with 2–3 lines and the link. Short answers, code and logs stay in chat.
+Substantial user decisions use \`mp interaction ask\` (\`--local\` at this computer); load the skill only when needed.
 </mobile-preview-html>`
+
+// Resume normally retains the injected context. Compaction/clear/fork may
+// discard it, so restore the short rules then. Hash only our static text and
+// cwd, never user messages. A missing/unwritable mark merely loses deduplication.
+//
+// Only session-wide signals count here: Happy detection and the user's manual
+// choice. The desktop app's steeredByRemoteClient flips per message and lags
+// it by seconds, so it is read late in a turn (Stop, question tools), never
+// here — otherwise one phone message would label the whole session remote.
+export function sessionContext(payload, detected, env = process.env) {
+  const previous = readMark(payload?.session_id, env)
+  const mode = { remote: Boolean(detected.remote) || previous?.manualRemote === true }
+  const html = htmlRepliesOn(env)
+  let context = [mode.remote && REMOTE_CONTEXT, html && HTML_CONTEXT].filter(Boolean).join('\n\n')
+  const contextDigest = createHash('sha256').update(JSON.stringify([payload?.cwd ?? '', context])).digest('hex')
+  const restore = ['compact', 'clear', 'fork'].includes(payload?.source)
+  const changes = [
+    previous?.contextRemote === true && !mode.remote && 'Remote mode is no longer confirmed; prefer host-native/local delivery.',
+    previous?.contextHtml === true && !html && 'HTML replies are off; follow the current requested format.',
+  ].filter(Boolean)
+  if (changes.length) context = [context, ...changes].filter(Boolean).join('\n')
+  writeMark(payload?.session_id, {
+    remote: detected.remote, via: detected.via, contextDigest, contextRemote: mode.remote, contextHtml: html,
+    // Resuming must not replenish the session's correction budget.
+    ...(payload?.source === 'clear' ? {
+      blocks: 0, confirmAsks: 0, awaitingManualRemote: false, presentationTurn: null, lastPresentationTurn: null,
+    } : {}),
+  }, env)
+  return !restore && previous?.contextDigest === contextDigest ? '' : context
+}
 
 // Both hosts read hookSpecificOutput.additionalContext; a hook that stays quiet
 // costs the session nothing, which is what a local session should get.
@@ -181,23 +179,15 @@ the user has to make goes on an \`mp interaction ask\` page instead
 // the end of a turn — need the same answer, and neither can afford to work it
 // out again: one of them runs on every single turn.
 async function main() {
-  // Nothing on stdin, or not JSON, leaves this null. The context below still
-  // goes out either way; only the note, which needs a session id to be keyed
-  // by, is skipped.
   const payload = await readPayload()
-
   const detected = detectRemoteSession()
-  if (payload?.session_id) {
-    pruneMarks()
-    writeMark(payload.session_id, { remote: detected.remote, via: detected.via, blocks: 0 })
-  }
-
-  const context = [detected.remote && REMOTE_CONTEXT, htmlRepliesOn() && HTML_CONTEXT].filter(Boolean)
-  if (!context.length) return
+  if (payload?.session_id) pruneMarks()
+  const context = sessionContext(payload, detected)
+  if (!context) return
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'SessionStart',
-      additionalContext: context.join('\n\n'),
+      additionalContext: context,
     },
   }) + '\n')
 }

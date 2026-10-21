@@ -329,7 +329,7 @@ test('两份 skill 的 description 都带着用户真会说的触发词', () => 
     const where = parts.join('/')
 
     assert.match(description, /^Use /, `${where} 的 description 要把用途写在最前面`)
-    assert.ok(description.length <= 1536,
+    assert.ok(description.length <= 1024,
       `${where} 的 description 有 ${description.length} 字符，会被技能列表截断`)
     for (const trigger of triggers) {
       assert.match(description, trigger, `${where} 的 description 少了触发词 ${trigger}`)

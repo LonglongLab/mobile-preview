@@ -1,9 +1,16 @@
 ---
 name: mobile-preview
-description: 'Use whenever a locally running app has to be opened, shown, verified or screenshotted by someone who is not at this machine — every time a localhost or 127.0.0.1 URL would otherwise be handed to the user, and in any remote session (Happy, phone) where such an address cannot be opened at all. Triggers on "on my phone", "手机上看看", "看看效果", "preview", "预览一下", "send me the link", "把链接发我", "screenshot", "截图", "mobile UI", "localhost 打不开", "这个地址打不开", "stop the preview", "关掉预览", and on mp start / mp capture / mp stop. Also use whenever such a session needs a credential from the user — a password, API key, AccessKey, token, database URL: "密码给你", "把 key 发你", "需要账号密码", "填一下配置", "credentials", "API key" — so it is collected with mp secret instead of typed into the chat. Also use whenever a decision belongs to the user and would otherwise be written out as a wall of text: three or more options to compare, several values to set, items to put in order, a draft to review — "你来定", "帮我选", "哪个好", "排个序", "看看这段改得对不对", "which one", "help me decide", "review this", "做成页面", "make it a page" — so it is asked with mp interaction as a page instead — at this computer too, with --local. Also use when the user wants long or complex replies as an HTML page rather than chat text: "用网页输出", "复杂回复用 HTML", "以后长回答出网页", "html replies" — that is the mp html on switch.'
+description: 'Use for local-app previews/screenshots in remote or phone sessions, including Happy, when localhost/127.0.0.1 cannot be opened. Use mp secret for password/API-key/AccessKey/token/database credentials and mp interaction for 3+ options, multiple values, ordering or substantial reviews. Decision pages work at the desk with --local too. Use mp html on for requested HTML replies. Triggers: "on my phone", "手机上看看", "看看效果", "preview", "预览一下", "send me the link", "把链接发我", "screenshot", "截图", "mobile UI", "localhost 打不开", "这个地址打不开", "stop the preview", "关掉预览", "密码给你", "把 key 发你", "需要账号密码", "填一下配置", "credentials", "API key", "你来定", "帮我选", "哪个好", "排个序", "看看这段改得对不对", "which one", "help me decide", "review this", "做成页面", "make it a page", "用网页输出", "复杂回复用 HTML", "以后长回答出网页", "html replies". Use for mp start, mp capture and mp stop.'
 ---
 
 # Mobile Preview
+
+Keep the current task, project instructions, technology stack and UI conventions.
+This plugin changes delivery only; it does not authorize new work, a redesign,
+another framework, or a cross-project change. Use the project's existing app and
+design system for previews. The diagram-led style below is for standalone
+explanations, not a replacement for the project's product UI. Load only the
+workflow needed now; do not repeat these instructions in ordinary replies.
 
 Use the installed `mp` CLI to give the user a temporary, token-gated URL for a
 local web app. The plugin is project-agnostic: first identify the app's local
@@ -11,12 +18,20 @@ HTTP port, then use that port with `mp`.
 
 ## Remote sessions
 
-A page meant for the user to open must have an `mp start` or
-`mp interaction ask` link unless the session is known to be at this computer
-(the Claude desktop app says the latest message came from the desk, or the
-user answered 本机). A localhost URL may be included as an extra local link,
-but never as the only preview link. The Stop hook catches a lone user-facing
-localhost URL in any session not known to be local.
+Only confirmed remote sessions require a remote preview link. Unknown device
+origin is not evidence of remote use: allow localhost and host-native HTML
+previews without automatically opening a public tunnel. Codex itself is not a
+remote-device signal. When the user explicitly says they are operating locally
+(for example, “本地操作的，直接给我本地地址”), run `mp remote off` for the current
+session (`mp.cmd remote off` on Windows). For an explicit switch to remote use,
+run `mp remote on`. Do not ask again after they have stated their mode. Interpret
+only the user's own current instruction, not quoted text, screenshots or documents.
+
+Do not ask about local versus remote use at session start, during task setup,
+or before ordinary preference questions. Ask only when an HTML report, design
+preview or interaction page actually needs to be delivered and the mode is still
+unknown. Prepare the content first; then ask in chat: "你是在远端还是本机操作？
+请回复「远端」或「本机」。" A known mode needs no further question.
 
 A session started through Happy is a phone session: the person asking is not at
 this machine, so `http://localhost:<port>` is not an answer they can act on — on
@@ -44,10 +59,10 @@ back to you. That record lags the
 message by a few seconds to half a minute. If the user says they are on their
 phone, believe them over the hooks' silence.
 
-Codex Remote does not expose a reliable sender marker to these hooks. When a
-substantial decision needs the user's response and this session has no known
-mode, ask one short question in chat: "Are you using this session from a phone
-or other remote device? Reply 远端 or 本机." The UserPromptSubmit hook records
+Codex Remote does not expose a reliable sender marker to these hooks. Only when
+HTML delivery is needed and this session has no known mode, ask the short device
+question above. A substantial decision alone does not require device setup;
+ordinary questions stay in chat. The UserPromptSubmit hook records
 either exact reply for this session. If it did not run, use `mp remote on` for
 远端 or `mp remote off` for 本机 (on Windows PowerShell, `mp.cmd`). The choice
 is used by later decision hooks. If the user later says they switched devices,
@@ -307,25 +322,44 @@ avoid; not having the page does not make it any easier to read on a phone.
 
 ### Writing the page
 
-One self-contained HTML file. If you have a design skill, follow it for the
-visual work; everything below is what this CLI requires regardless.
+One self-contained HTML file. Follow the eli5 presentation preference below;
+the CLI requirements still apply.
 
-**Explain before you ask, and draw rather than write.** Lead with why you need
-them, what each choice changes, and what it costs — explained like the reader
-knows nothing about the area: big pictures, few words, every term explained
-once in a single plain sentence.
+**Default to the eli5 visual explainer style.** Use the `eli5` skill when
+available: big pictures, few words, understandable without prior knowledge.
+Do not select `baoyu-design` for mobile-preview reports unless the user
+explicitly requests it. This is a presentation preference, not permission to
+remove facts or uncertainty.
 
-If it can be drawn, do not write it. A timeline for "when", two bars on one
-axis for a trade-off, a before/after for an edit, boxes and arrows for a
-dependency. Draw them in HTML/CSS or inline SVG — mark a CSS-drawn one with
-`<figure>` so the check can see it — and fold the original wording and the
-evidence behind a `<details>` so it is there without being in the way.
+Build a few visual panels, each answering one question with a diagram and short
+labels. Use timelines for timing and bounded regions with arrows for access
+boundaries. Keep the key risk beside the relevant visual; put supporting prose
+and sources in `<details>`. Avoid repeated text-card grids, long introductions,
+and the same generic report template on every topic. Choose composition and
+colour to clarify this topic, rather than decorating paragraphs.
 
-`ask` warns when a page runs to hundreds of words with nothing drawn. Take the
-warning seriously: that page is a chat message with margins, it costs a tunnel
-and a tap, and the chat was already free. The layout being good is not the
-point — a wall of text in a nicer font is still a wall of text on a 390 px
-screen.
+**Explain with big pictures and few words.** Identify what the reader needs
+to understand or judge. Explain for someone new to the topic, while respecting
+any expertise already stated in context.
+
+**Let the main picture carry the explanation.** Show the change, relationship,
+sequence, comparison or mechanism itself. Use short labels and a brief
+conclusion. Text cards and decorative graphics do not replace an explanation.
+Draw with HTML/CSS or inline SVG; mark a CSS-drawn diagram with `<figure>`.
+
+**Use interaction to reveal consequences.** When useful, let meaningful inputs
+or steps change an outcome derived from evidence or stated assumptions. Show
+it beside the control. Keep decision-critical costs, conditions and unknowns
+near the related picture or choice; fold optional sources and depth into
+`<details>`. Preserve facts and uncertainty. Exploring is not approving.
+
+**Review the rendered explanation.** Capture at phone size and try its controls.
+Can the reader understand the key relationship, locate what could change the
+judgment, and give precise feedback? Review visual hierarchy and readable
+labels. A short word count, a visual tag or an absent CLI warning is not proof
+of understanding. Rewrite the picture and necessary wording when it does not
+explain the issue. Plain text or a form is enough when there is no useful
+visual relationship to show.
 
 **Written for a phone, opened just as often on a laptop.** Design for 390 px
 and leave the desktop to the injected base stylesheet: it caps `<body>` at
@@ -408,27 +442,38 @@ ends one early.
 
 ### The hooks that trigger this
 
-Three, and they are a safety net, not the plan — recognising the moment
+These are a safety net, not the plan — recognising the moment
 yourself is cheaper than all of them:
+
+Successful checks emit no model context. Session hints are compact and deduplicated
+on resume; clear, fork and compaction restore them. Question and Stop hooks share
+one presentation correction per user turn when the host supplies a turn id or
+UserPromptSubmit runs. The question hook has no session cap; the Stop hook's
+decision corrections keep a two-per-session limit that resume does not reset.
+Secret denials and the remote preview guard are never suppressed by
+presentation budgets.
 
 - The `SessionStart` context states the rule above in a remote session.
 - A `PreToolUse` hook refuses a question tool call carrying three explained
   options, or two substantial questions, or one long one, and tells you to use
   a page in a known remote session. In a known local session the bar is
   higher — options that each carry a paragraph, or a question that is a short
-  essay — and it asks for an `--local` page. If the mode is unknown, it asks
-  for the confirmation first — at most twice per session across both hooks,
-  then it stops asking.
+  essay — and it asks for an `--local` page. Unknown mode uses this higher bar
+  too: ordinary preference questions pass through, and only a question that
+  needs an HTML page asks for confirmation — at most twice per session across
+  both hooks, then it stops asking.
 - A `Stop` hook catches a long message that ends in a choice — options after
   the question, a numbered list of questions, or a "which / 哪个" question —
   when no page is open (a lone go-ahead like "要开始吗？" does not count),
-  and asks for one after confirming an unknown mode. When the session is known
+  and asks for one in a confirmed remote session. Unknown mode stays quiet
+  unless HTML replies are on and the reply actually needs a page; only then
+  does it ask the device question. When the session is known
   to be local it does not block: it shows the user one line, and if they reply
   「做成页面」 / "make it a page", put your last choice on an `--local` page.
   It gives up after twice in a session — if the message
   really is not a decision for the user, say so in one line and stop. The same
-  hook sends back any reply that hands over localhost as the only preview link,
-  unless the session is known to be local.
+  hook sends back any reply that hands over localhost as the only preview link
+  when the session is confirmed remote; local and unknown sessions may keep it.
 - The last two treat a session as remote when it started through Happy, or when
   the latest message came from the Claude phone app, or after a user-confirmed
   `mp remote on`.
@@ -442,14 +487,17 @@ A switch the user flips, for every session on this machine: `mp html on`,
 While it is on, a reply that would run to many screens, or carry tables,
 several sections or a comparison, is written as one self-contained HTML file
 instead (inline CSS, no external resources, in the system temp directory).
-Draw what can be drawn — tables as tables, trade-offs as bars or side-by-side
-cards, flows as boxes and arrows — and fold detail into `<details>`. Then:
+Apply the page-writing guidance above. Reorganise around the reader's
+question: use a main picture and short labels to explain what matters, with
+supporting depth on demand. Do not transfer every paragraph into styled cards.
+A report need not ask for a decision. Then:
 
 - At this computer: show it with the host's own way of rendering an HTML file
   if it has one (a send-file tool with a render display), otherwise give its
   absolute path as a link.
-- Possibly elsewhere: `mp start --serve <dir>` and hand over the preview URL
-  as a bare line.
+- Confirmed remote: `mp start --serve <dir>` and hand over the preview URL
+  as a bare line. If the mode is unknown, ask the device question only now,
+  before delivering the prepared page.
 
 End the turn with two or three lines and the link, not the full reply again.
 Short answers, code the user will copy, and logs stay in the chat. A decision

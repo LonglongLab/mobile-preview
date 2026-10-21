@@ -212,7 +212,8 @@ test('hooks.json 在两个宿主都自动发现的位置，挂在 SessionStart �
   // 密钥那一路的 deny 挂在 PreToolUse 上，只看 Bash 与 PowerShell：hook 的 deny 是
   // bypassPermissions 模式下唯一还生效的强制手段（设计 §2.1），挂错事件等于没挂。
   const pre = hooks.hooks.PreToolUse[0]
-  assert.equal(pre.matcher, 'Bash|PowerShell')
+  for (const name of ['Bash', 'PowerShell']) assert.ok(new RegExp(pre.matcher).test(name))
+  assert.equal(new RegExp(pre.matcher).test('mcp__other__BashHistory'), false)
   assert.match(pre.hooks[0].command, /pre-tool-use\.mjs/)
   assert.match(pre.hooks[0].command, /\$\{CLAUDE_PLUGIN_ROOT\}/)
   assert.ok(existsSync(join(ROOT, 'plugins', 'mobile-preview', 'hooks', 'pre-tool-use.mjs')))

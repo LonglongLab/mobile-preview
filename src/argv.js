@@ -60,6 +60,30 @@ export function argvEqual(a, b) {
     && a.every((x, i) => x === b[i])
 }
 
+// Use the same identity for approval, refusal, and execution.
+export function commandKey(use) {
+  try {
+    const argv = tokenize(use)
+    return argv[0] ? JSON.stringify(argv) : null
+  } catch {
+    return null
+  }
+}
+
+export function sameCommand(a, b) {
+  const key = commandKey(a)
+  return key !== null && key === commandKey(b)
+}
+
+export function uniqueCommands(uses) {
+  const commands = new Map()
+  for (const use of uses) {
+    const key = typeof use === 'string' && commandKey(use)
+    if (key && !commands.has(key)) commands.set(key, use)
+  }
+  return [...commands.values()]
+}
+
 // Exact match only. Not a prefix, not a subsequence: `npm run deploy` was
 // approved, `npm run deploy -- --dump-env` was not.
 export function findApprovedUse(uses, argv) {
@@ -131,17 +155,17 @@ export function quoteForCmd(arg) {
 }
 
 export function spawnArgv(argv, {
-  cwd, env = process.env, spawnFn = spawn, win = WIN,
+  cwd, env = process.env, spawnFn = spawn, win = WIN, stdio = ['ignore', 'pipe', 'pipe'],
 } = {}) {
   const [name, ...args] = argv
   const { file, batch } = resolveExecutable(name, env, { win })
-  const base = { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+  const base = { cwd, env, stdio, windowsHide: true }
 
   if (!batch) return spawnFn(file, args, base)
 
   const line = [file, ...args].map(quoteForCmd).join(' ')
   // /d skips AutoRun, /s makes cmd strip exactly the outer quotes we add.
-  return spawnFn(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
+  return spawnFn(env.ComSpec || env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
     ...base, windowsVerbatimArguments: true,
   })
 }

@@ -77,7 +77,7 @@ source_anchors:
 | | `--ttl <min>` | 120 | 值到达后在内存中保留的分钟数，取值 1 到 1440 |
 | | `--form-ttl <min>` | 30 | 表单链接开放的分钟数，取值 1 到 60 |
 | `secret wait` | `--timeout <sec>` | 540 | 放弃等待前的秒数；链接不受影响仍然开着 |
-| `secret run` | `--cwd <dir>` | 当前目录 | 命令的工作目录。用法是 `mp secret run [options] -- <命令…>` |
+| `secret run` | `--cwd <dir>` | 当前目录 | 命令的工作目录，须与申请槽位时的目录一致。用法是 `mp secret run [options] -- <命令…>` |
 | | `--render <TPL=OUT>` | 无 | 命令启动前写好这个已批准的配置文件，命令退出后删除 |
 | `secret render` | `<TPL=OUT…>` | 无 | 写出已批准的配置文件；槽位结束时删除，批准为保留的除外 |
 | `secret peek` | `<file>` | 无 | 显示 mp 写出的文件，其中每个值都已打码 |
@@ -85,6 +85,7 @@ source_anchors:
 | `secret forget` | `--all` | 关闭 | 清掉每个槽位，包括陈旧的 |
 | | `--saved [NAME…]` | 关闭 | 改为删除本项目保存的值：全部，或只删列出的名字 |
 | | `--files` | 关闭 | 改为删除本项目保留的生成文件 |
+| | `--auto` | 关闭 | 关闭本项目的 AI 自动审批并撤销 AI 裁决。最近的拒绝仍然有效。只有手机能打开它 |
 
 ## mp interaction
 

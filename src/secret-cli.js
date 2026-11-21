@@ -3,16 +3,20 @@ import { existsSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import * as state from './state.js'
 import {
-  FIELD_KINDS, FIELD_NAME_RE, mintSecretId, secretHealth,
+  FIELD_KINDS, FIELD_NAME_RE, mintSecretId, secretHealth, secretRequestKey,
 } from './secret-daemon.js'
+import { commandKey, sameCommand, uniqueCommands } from './argv.js'
 import { secretCall } from './secret-client.js'
 import { isAlive, killTree, stageText } from './tunnel.js'
 import { SESSION_TOKEN_QUERY_PARAM } from './proxy.js'
 import { renderCommandHelp } from './usage.js'
 import {
-  projectRoot, publicView, removeSaved, viewOf,
+  normalizeRoot, projectId, projectRoot, publicView, removeAuto, removeSaved, sameFields, viewOf,
 } from './secret-vault.js'
-import { parseRenderSpec, removeKeptFor, removeRendered } from './secret-render.js'
+import {
+  parseRenderSpec, removeKeptFor, removeRendered, samePath,
+} from './secret-render.js'
+import { REVIEW_TIMEOUT_MS } from './secret-review.js'
 
 // The `mp secret` commands. Everything here prints names, fingerprints, uses
 // and time left. Nothing here can print a value: the daemon never sends one
@@ -42,6 +46,21 @@ function fieldLine(f) {
 
 const fileLine = (f) => `${f.template} → ${f.out}${f.keep ? ' (kept)' : ''}`
 
+// What AI auto-approval decided for the new uses, before anything went to
+// the phone.
+export function autoLines({ autoApproved = [], deniedUses = [], declinedUses = [] } = {}, now = Date.now()) {
+  const lines = []
+  for (const a of autoApproved || []) {
+    const how = a.by === 'ai-reuse' ? `reusing AI verdict ${a.verdictId}` : `AI verdict ${a.verdictId}`
+    lines.push(`approved by the AI reviewer (${how}): ${a.use}${a.reason ? ` — ${a.reason}` : ''}`)
+  }
+  for (const d of deniedUses || []) {
+    lines.push(`declined by the user on the phone; asking again is blocked for ${minutesLeft(d.until, now)} more min: ${d.use}`)
+  }
+  for (const u of declinedUses || []) lines.push(`declined by the user on the phone: ${u}`)
+  return lines
+}
+
 const HEADINGS = {
   fill: 'fill in on the phone:',
   confirm: 'confirm on the phone — these values are saved on this computer, one tap uses them:',
@@ -69,6 +88,7 @@ export function formatSecretAsk({ s, reopen = false }, now = Date.now()) {
     lines.push(`awaiting approval: ${pending.join(', ')}`)
     if (s.source === 'saved') lines.push('the saved values are already loaded; only the new uses need the phone')
   }
+  lines.push(...autoLines(s, now))
   return lines.join('\n')
 }
 
@@ -88,6 +108,7 @@ export function formatSecretFilled(s, now = Date.now()) {
     lines.push('approved render targets:')
     for (const f of s.files) lines.push(`  ${fileLine(f)}`)
   }
+  lines.push(...autoLines(s, now))
   lines.push(s.uses?.length
     ? `next: mp secret run --id ${s.id} -- ${s.uses[0]}`
     : `no uses are remembered for these values. Ask for one with: mp secret ask --id ${s.id} --use "<command>"`)
@@ -112,6 +133,7 @@ export function formatSecretWait(s, now = Date.now()) {
     lines.push('approved render targets:')
     for (const f of s.files) lines.push(`  ${fileLine(f)}`)
   }
+  lines.push(...autoLines(s, now))
   lines.push(`kept in memory for ${minutesLeft(s.expiresAt, now)} more min; `
     + `mp secret forget --id ${s.id} ends that early`)
   return lines.join('\n')
@@ -151,7 +173,8 @@ function expiryText(meta, now) {
 }
 
 export function formatSaved(views, now = Date.now()) {
-  const live = views.filter((v) => Object.keys(v.fields).length || v.uses.length || v.files.length || v.kept?.length)
+  const live = views.filter((v) => Object.keys(v.fields).length || v.uses.length || v.files.length || v.kept?.length
+    || v.auto?.rules?.length)
   if (!live.length) return 'nothing is saved for this project'
   const blocks = live.map((v) => {
     const lines = [`saved for ${v.root}:`]
@@ -161,18 +184,46 @@ export function formatSaved(views, now = Date.now()) {
     }
     if (v.uses.length) {
       lines.push('  remembered uses:')
-      for (const u of v.uses) lines.push(`    ${u.use}  (${(u.fields || []).join(', ')})`)
+      for (const u of v.uses) lines.push(`    ${u.use}  (${(u.fields || []).join(', ')}; ${expiryText({ ...u, status: u.expiresAt && u.expiresAt <= now ? 'expired' : 'saved' }, now)})`)
     }
     if (v.files.length) {
       lines.push('  remembered render targets:')
       for (const f of v.files) lines.push(`    ${fileLine(f)}  (${(f.fields || []).join(', ')})`)
     }
     if (v.kept?.length) lines.push(`  kept rendered files: ${v.kept.map((f) => f.path).join(', ')}`)
+    const a = v.auto || { rules: [], verdicts: [], denials: [] }
+    for (const r of a.rules) lines.push(`  AI auto-approval on (${r.fields.join(', ')}): ${JSON.stringify(r.scene)}`)
+    for (const x of a.verdicts) {
+      lines.push(`    AI verdict ${x.id} reused for ${minutesLeft(x.expiresAt, now)} more min: ${x.use}${x.reason ? ` — ${x.reason}` : ''}`)
+    }
+    for (const d of a.denials) lines.push(`  declined by the user, blocked for ${minutesLeft(d.until, now)} more min: ${d.use}`)
     return lines.join('\n')
   })
   blocks.push('values are never printed. `mp secret forget --saved [NAME…]` deletes them; '
-    + 'the level of a saved value can only be changed on the phone, by filling it in again.')
+    + 'the level of a saved value can only be changed on the phone, by filling it in again. '
+    + 'AI auto-approval is turned on only on the phone; `mp secret forget --auto` turns it off.')
   return blocks.join('\n\n')
+}
+
+// Share a request from registration through review, tunnel startup and confirmation.
+export function findWaitingSlot(slots, {
+  root, cwd = root, names, fields, uses = [], renders = [],
+}) {
+  if (!uses.length && !renders.length) return null
+  const fileIn = (list, r) => (list || []).some((f) => samePath(f.template, r.template) && samePath(f.out, r.out) && Boolean(f.keep) === Boolean(r.keep))
+  const useIn = (list, use) => (list || []).some((u) => sameCommand(u, use))
+  const key = secretRequestKey(uses, renders)
+  return slots.find((s) => {
+    if (s.refill || s.reopenError || !root || !s.projectRoot || !samePath(s.projectRoot, root) || !samePath(s.cwd ?? s.projectRoot, cwd)) return false
+    if (!sameFields((s.fields || []).map((f) => f.name), names)) return false
+    if (fields?.some((f) => !s.fields.some((other) => other.name === f.name && other.kind === f.kind))) return false
+    if (s.stage === 'starting') return (s.pendingRequestKey ?? s.requestKey) === key
+    return s.stage === 'collecting' && s.tunnelUrl && s.sessionToken
+      && (!s.formExpiresAt || s.formExpiresAt > Date.now())
+      && uses.every((u) => useIn(s.pendingUses, u) || useIn(s.uses, u))
+      && renders.every((r) => fileIn(s.pendingFiles, r) || fileIn(s.files, r))
+      && (uses.some((u) => useIn(s.pendingUses, u)) || renders.some((r) => fileIn(s.pendingFiles, r)))
+  }) ?? null
 }
 
 export function parseFieldSpec(spec) {
@@ -222,6 +273,7 @@ function savedView(v) {
     uses: v.uses,
     files: v.files,
     kept: v.kept || [],
+    auto: v.auto || { rules: [], verdicts: [], denials: [] },
   }
 }
 
@@ -284,15 +336,22 @@ export function createSecretCommands({
   // Waits for a form link to exist (first ask) or to exist again (reopen),
   // narrating the tunnel stages the way `mp start` does. A slot filled from
   // saved values never gets a link; that is an outcome of its own.
-  async function awaitLink(id, { stopped = () => false, timeoutMs = tunnelWaitBudgetMs(), allowFilled = false } = {}) {
+  // The budget covers an AI review before the tunnel: the daemon asks the
+  // reviewer first and only opens a link for what it did not approve.
+  async function awaitLink(id, { stopped = () => false, timeoutMs = tunnelWaitBudgetMs() + REVIEW_TIMEOUT_MS, allowFilled = false } = {}) {
     const deadline = Date.now() + timeoutMs
     let announced = null
     let latest = null
+    let reviewAnnounced = false
 
     for (;;) {
       const s = state.readSecret(id)
       if (s) {
         latest = s
+        if (s.reviewing?.length && !reviewAnnounced) {
+          reviewAnnounced = true
+          note(`... the AI reviewer is checking ${s.reviewing.map((u) => JSON.stringify(u)).join(', ')} against the scene the user set (up to ${Math.round(REVIEW_TIMEOUT_MS / 1000)}s)`)
+        }
         if (s.error) return { s, outcome: 'error' }
         if (s.reopenError) return { s, outcome: 'reopen-error' }
         if (s.stage === 'collecting' && s.tunnelUrl && s.sessionToken) return { s, outcome: 'ready' }
@@ -322,6 +381,8 @@ export function createSecretCommands({
         expiresAt: s.expiresAt,
         pendingUses: s.pendingUses || [],
         pendingFiles: s.pendingFiles || [],
+        autoApproved: s.autoApproved || [],
+        denied: s.deniedUses || [],
         reopen,
       })
       return
@@ -339,6 +400,8 @@ export function createSecretCommands({
         fields: s.fields,
         uses: s.uses || [],
         files: s.files || [],
+        autoApproved: s.autoApproved || [],
+        denied: s.deniedUses || [],
         expiresAt: s.expiresAt,
         expiresInMinutes: minutesLeft(s.expiresAt),
       })
@@ -382,7 +445,9 @@ export function createSecretCommands({
     if (parsed.help) return console.log(renderCommandHelp('secret ask'))
     jsonFlag = Boolean(parsed.json)
 
-    const uses = (parsed.use || []).map((u) => String(u).trim()).filter(Boolean)
+    const declarations = (parsed.use || []).map((u) => String(u).trim()).filter(Boolean)
+    if (declarations.some((u) => !commandKey(u))) fail('--use must contain a command with balanced quotes')
+    const uses = uniqueCommands(declarations)
     const renders = parseRenders(parsed)
 
     if (parsed.id !== undefined) {
@@ -390,11 +455,6 @@ export function createSecretCommands({
       const s = requireActive(id)
       if (!s.filledAt) {
         fail(`slot ${id} has not been filled in yet (stage: ${s.stage}); wait for that before adding uses.`, { id })
-      }
-      if (s.stage === 'collecting') {
-        fail(`a form link is already open for ${id}, awaiting approval of: ${
-          [...(s.pendingUses || []).map((u) => JSON.stringify(u)), ...(s.pendingFiles || []).map((f) => f.out)].join(', ')
-        }. Wait for it with \`mp secret wait --id ${id}\` or let it expire.`, { id })
       }
       if (!uses.length && !renders.length) fail('--use or --render is required with --id: name what to get approved.')
       if (parsed.purpose !== undefined || parsed.field !== undefined || parsed.ttl !== undefined
@@ -413,7 +473,26 @@ export function createSecretCommands({
         if (isJson()) emitJson({ status: 'filled', id, uses: s.uses, files: s.files || [], alreadyApproved: true })
         return
       }
-      const result = await awaitLink(id, { stopped: () => !isAlive(s.daemonPid) })
+      const decided = { autoApproved: r.autoApproved || [], deniedUses: r.denied || [] }
+      if (r.form === false) {
+        const cur = state.readSecret(id) || s
+        if (!decided.autoApproved.length && decided.deniedUses.length) {
+          fail(autoLines(decided).join('\n'), { id, code: 'declined', denied: decided.deniedUses })
+        }
+        if (isJson()) {
+          emitJson({
+            status: 'filled', id, uses: cur.uses || [], files: cur.files || [], autoApproved: decided.autoApproved, denied: decided.deniedUses,
+          })
+          return
+        }
+        console.log([
+          ...autoLines(decided),
+          'nothing to send to the phone.',
+          `next: mp secret run --id ${id} -- ${decided.autoApproved[0]?.use ?? (cur.uses || [])[0] ?? '<command>'}`,
+        ].join('\n'))
+        return
+      }
+      const result = await awaitLink(id, { stopped: () => !isAlive(s.daemonPid), allowFilled: true })
       return settleLink(id, result, { reopen: true })
     }
 
@@ -432,27 +511,39 @@ export function createSecretCommands({
         + 'will need `mp secret ask --id <id> --use "<command>"`, which sends the phone another link.')
     }
 
-    const id = mintSecretId()
-    const child = spawn(process.execPath, [
-      join(here, 'secret-daemon-entry.js'),
-      JSON.stringify({
-        id,
-        purpose,
-        fields,
-        uses,
-        renders,
-        refill: Boolean(parsed.refill),
-        projectRoot: projectRoot(process.cwd()),
-        ttlMinutes: ttl,
-        formTtlMinutes: formTtl,
-      }),
-    ], { detached: true, stdio: 'ignore', windowsHide: true })
-    child.unref()
+    const cwd = normalizeRoot(process.cwd())
+    const root = projectRoot(cwd)
+    const refill = Boolean(parsed.refill)
+    const names = fields.map((f) => f.name)
+    const request = state.withSecretRequestsLock(projectId(root), () => {
+      const waiting = !refill && findWaitingSlot(activeSlots(), { root, cwd, names, fields, uses, renders })
+      if (waiting) {
+        return { id: waiting.id, waiting }
+      }
+      const id = mintSecretId()
+      state.writeSecret(id, {
+        id, purpose, fields, projectRoot: root, cwd, refill, stage: 'starting',
+        requestKey: secretRequestKey(uses, renders), requestedUses: uses,
+        expiresAt: Date.now() + ttl * 60_000,
+      })
+      const child = spawn(process.execPath, [
+        join(here, 'secret-daemon-entry.js'),
+        JSON.stringify({ id, purpose, fields, uses, renders, refill, projectRoot: root, cwd, ttlMinutes: ttl, formTtlMinutes: formTtl }),
+      ], { detached: true, stdio: 'ignore', windowsHide: true })
+      child.unref()
+      if (child.pid) state.writeSecret(id, (s) => (s.daemonPid ? {} : { daemonPid: child.pid }))
+      return { id, child }
+    })
 
+    const { id, waiting, child } = request
+    if (waiting) note(`the same request is already in progress in ${id}; waiting for its result`)
     let exitCode = null
-    child.once('exit', (code) => { exitCode = code ?? -1 })
-
-    const result = await awaitLink(id, { stopped: () => exitCode !== null, allowFilled: true })
+    child?.once('exit', (code) => { exitCode = code ?? -1 })
+    child?.once('error', () => { exitCode = -1 })
+    const result = await awaitLink(id, {
+      stopped: () => waiting ? !isAlive(waiting.daemonPid) : exitCode !== null,
+      allowFilled: true,
+    })
     return settleLink(id, result, { reopen: false })
   }
 
@@ -638,6 +729,13 @@ export function createSecretCommands({
     const parsed = parseArgs(args, 'secret forget')
     if (parsed.help) return console.log(renderCommandHelp('secret forget'))
 
+    if (parsed.auto) {
+      if (parsed.id !== undefined || parsed.all || parsed.positionals.length) fail('--auto acts on this project\'s AI auto-approval; it takes no --id, --all or names.')
+      const root = projectRoot(process.cwd())
+      const { removed } = removeAuto(root)
+      note(removed ? `AI auto-approval is off for ${root}; new uses go to the phone again` : `AI auto-approval was not on for ${root}`)
+      if (!parsed.saved && !parsed.files) return
+    }
     if (parsed.saved || parsed.files) {
       if (parsed.id !== undefined || parsed.all) fail('--saved and --files act on this project\'s saved values and files; they do not take --id or --all.')
       if (parsed.positionals.length && !parsed.saved) fail('field names are only for --saved')

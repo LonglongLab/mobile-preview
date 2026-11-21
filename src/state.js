@@ -264,11 +264,18 @@ function acquireLock(file, label) {
 // Refuses to write over a corrupt slot rather than resurrecting it: merging
 // over `read() || {}` would quietly turn unparseable JSON — pids and all —
 // into a fresh record containing only this patch.
-function writeAt(f, patch, { label, corruptHint }) {
+function withStateLock(f, label, run) {
   mkdirSync(dirname(f), { recursive: true })
   const lockPath = acquireLock(f, label)
-
   try {
+    return run()
+  } finally {
+    rmSync(lockPath, { force: true })
+  }
+}
+
+function writeAt(f, patch, { label, corruptHint }) {
+  return withStateLock(f, label, () => {
     const { status, value } = readStateAt(f)
     if (status === 'corrupt') {
       throw new Error(
@@ -288,9 +295,15 @@ function writeAt(f, patch, { label, corruptHint }) {
     }
 
     return next
-  } finally {
-    rmSync(lockPath, { force: true })
-  }
+  })
+}
+
+export function withVaultProjectLock(pid, run) {
+  return withStateLock(vaultProjectPath(pid), `vault project ${pid}`, run)
+}
+
+export function withSecretRequestsLock(pid, run) {
+  return withStateLock(join(secretsDir(), `requests-${pid}`), `secret requests for ${pid}`, run)
 }
 
 export function write(port, patch) {

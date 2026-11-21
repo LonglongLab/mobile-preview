@@ -9,15 +9,16 @@ import { dirname } from 'node:path'
 import { FormError, PASSPHRASE_FIELD, createFormServer } from './secret-form.js'
 import { decryptSubmission, generateServerKeys } from './secret-crypto.js'
 import { createScrubber, scrubText } from './scrub.js'
-import { findApprovedUse, spawnArgv } from './argv.js'
+import { commandKey, findApprovedUse, sameCommand, spawnArgv, uniqueCommands } from './argv.js'
 import { hashToken, mintToken } from './auth.js'
 import { isAlive, killTree, startTunnel } from './tunnel.js'
 import {
-  MAX_PASSPHRASE_FAILURES, PassphraseError, appliesTo, fileKey, fingerprint, projectId, removeSaved,
-  strictestLevel, vaultAudit,
+  AI_REUSE_MS, DEFAULT_REMEMBER_DAYS, DENIAL_MS, MAX_PASSPHRASE_FAILURES, PassphraseError, appliesTo, emptyAuto,
+  fileKey, fingerprint, liveUse, normalizeRoot, projectId, removeSaved, sameFields, sceneHash, strictestLevel,
+  vaultAudit,
 } from './secret-vault.js'
 import {
-  gitProblem, isInside, knownRenderedPaths, recordKept, removeRendered, renderTemplate, samePath,
+  gitProblem, isInside, knownRenderedPaths, normPath, recordKept, removeRendered, renderTemplate, samePath,
   writeRendered,
 } from './secret-render.js'
 import * as state from './state.js'
@@ -70,6 +71,15 @@ function send(sock, ev) {
 const plainFile = ({ template, out, keep }) => ({ template, out, keep: Boolean(keep) })
 const sameFile = (a, b) => samePath(a.template, b.template) && samePath(a.out, b.out) && Boolean(a.keep) === Boolean(b.keep)
 const unionFiles = (a, b) => [...a, ...b.filter((f) => !a.some((x) => sameFile(x, f)))]
+const includesUse = (uses, use) => uses.some((u) => sameCommand(u, use))
+const ruleRevision = (rule) => rule && (rule.revision ?? sceneHash(JSON.stringify([rule.scene, rule.setAt])))
+
+export function secretRequestKey(uses, files) {
+  return JSON.stringify([
+    [...new Set(uses.map(commandKey))].sort(),
+    [...new Set(files.map((f) => fileKey({ template: normPath(f.template), out: normPath(f.out), keep: f.keep })))].sort(),
+  ])
+}
 
 export async function runSecretDaemon({
   id,
@@ -80,11 +90,15 @@ export async function runSecretDaemon({
   renders = [],
   // The project whose saved values apply, or null to neither read nor save.
   projectRoot = null,
+  cwd = projectRoot,
   // Ignore saved values for these fields and ask for them afresh.
   refill = false,
   // createVault(...) — null means saving is unavailable, as it is without a
   // system keystore.
   vault = null,
+  // createReviewer(...) from secret-review.js — the AI behind auto-approval.
+  // null: every new use goes to the phone, as before.
+  reviewer = null,
   ttlMinutes = 120,
   formTtlMinutes = 10,
   startTunnelFn = startTunnel,
@@ -104,6 +118,9 @@ export async function runSecretDaemon({
   ownerPid = process.pid,
 }) {
   if (!SECRET_ID_RE.test(String(id))) throw new Error(`bad secret id ${JSON.stringify(id)}`)
+  const runCwd = cwd ? normalizeRoot(cwd) : null
+  if (runCwd && !isInside(projectRoot, runCwd)) throw new Error('working directory is outside the slot project')
+  uses = uniqueCommands(uses)
 
   const values = new Map()
   const names = fields.map((f) => f.name)
@@ -113,6 +130,7 @@ export async function runSecretDaemon({
   // Every field of this slot is saved in the vault, so approvals given for
   // it are worth remembering there too.
   let persisted = false
+  let slotVersion = null
   let form = null
   let ipc = null
   let disposed = false
@@ -120,6 +138,13 @@ export async function runSecretDaemon({
   let saved = {}
   let remembered = { uses: [], files: [] }
   let passphraseFailures = 0
+  // Why each approved use is approved — the phone, a remembered approval, or
+  // an AI verdict (with its id) — so every run's audit line can say.
+  const approvedBy = new Map()
+  const fileGrants = new Map()
+  const localDenials = new Map()
+  let reopening = null
+  let starting = true
   const rendered = []
   const createdAt = Date.now()
   const expiresAt = createdAt + ttlMinutes * 60_000
@@ -152,6 +177,8 @@ export async function runSecretDaemon({
     expiresAt,
     ttlMinutes,
     projectRoot,
+    cwd: runCwd,
+    refill,
     fields: fields.map(({ name, kind }) => ({ name, kind })),
     requestedUses: uses,
     uses: [],
@@ -205,34 +232,259 @@ export async function runSecretDaemon({
       return
     }
     const l = vault.lists(projectRoot)
+    const t = Date.now()
     remembered = {
-      uses: [...new Set(l.uses.filter((e) => appliesTo(e, names)).map((e) => e.use))],
-      files: unionFiles([], l.files.filter((e) => appliesTo(e, names)).map(plainFile)),
+      uses: uniqueCommands(l.uses.filter((e) => applicableUse(e) && liveUse(e, t)).map((e) => e.use)),
+      files: unionFiles([], l.files.filter((e) => appliesTo(e, names) && liveUse(e, t)).map(plainFile)),
     }
   }
 
+  const applicableUse = (entry) => appliesTo(entry, names) && (!entry.cwd || entry.cwd === runCwd)
+
   // Approvals given for a slot whose values are all saved are remembered
-  // with the fields they cover. On a fill or confirm page every applicable
+  // with the fields they cover, for `days` (「以后允许」; 0 is 「仅这一次」 and
+  // remembers nothing new). On a fill or confirm page every applicable
   // remembered entry was on offer, so the ones left unticked are dropped.
-  function rememberApprovals(chosenUses, chosenFiles, { replaceApplicable }) {
+  function rememberApprovals(chosenUses, chosenFiles, { replaceApplicable, days = DEFAULT_REMEMBER_DAYS }) {
     try {
-      const cur = vault.lists(projectRoot)
-      let u = cur.ok ? cur.uses : []
-      let f = cur.ok ? cur.files : []
-      if (replaceApplicable) {
-        u = u.filter((e) => !appliesTo(e, names) || chosenUses.includes(e.use))
-        f = f.filter((e) => !appliesTo(e, names) || chosenFiles.some((c) => sameFile(c, e)))
-      }
-      for (const use of chosenUses) {
-        if (!u.some((e) => e.use === use && appliesTo(e, names))) u = [...u, { use, fields: [...names] }]
-      }
-      for (const c of chosenFiles) {
-        if (!f.some((e) => sameFile(e, c) && appliesTo(e, names))) f = [...f, { ...c, fields: [...names] }]
-      }
-      vault.setLists(projectRoot, { uses: u, files: f })
+      const t = Date.now()
+      const expiresAt = t + days * 86_400_000
+      vault.updateLists(projectRoot, (cur) => {
+        let u = cur.uses.filter((e) => liveUse(e, t))
+        let f = cur.files.filter((e) => liveUse(e, t))
+        if (replaceApplicable) {
+          u = u.filter((e) => !applicableUse(e) || (days > 0 && includesUse(chosenUses, e.use)))
+          f = f.filter((e) => !appliesTo(e, names) || (days > 0 && chosenFiles.some((c) => sameFile(c, e))))
+        }
+        if (days > 0) {
+          for (const use of chosenUses) {
+            if (!u.some((e) => applicableUse(e) && sameCommand(e.use, use))) u.push({ use, fields: [...names], expiresAt, cwd: runCwd })
+          }
+          for (const c of chosenFiles) {
+            if (!f.some((e) => sameFile(e, c) && appliesTo(e, names))) f.push({ ...c, fields: [...names], expiresAt })
+          }
+        }
+        return { uses: u, files: f }
+      })
+      return days > 0
     } catch (err) {
       audit('remember-failed', { error: String(err?.message || err) })
+      return false
     }
+  }
+
+  // ---- AI auto-approval ----
+  //
+  // In order: the user's own refusal (blocked, nobody is asked), a reusable
+  // AI verdict for the very same request, the reviewer. What the reviewer
+  // does not clearly allow goes to the phone with its reason. Only for slots
+  // whose values are all saved: the rule lives with them in the vault.
+
+  const autoNow = () => {
+    try {
+      return persisted && vault ? vault.auto(projectRoot) : emptyAuto()
+    } catch {
+      return emptyAuto()
+    }
+  }
+  const credentialsCurrent = () => !persisted || Boolean(slotVersion && slotVersion === vault.fieldVersion(projectRoot, names))
+  const ruleFor = (a) => a.rules.find((r) => sameFields(r.fields, names))
+  const denialFor = (a, use, now = Date.now()) => {
+    const until = localDenials.get(commandKey(use))
+    return until > now ? { until } : a.denials.find((d) => d.until > now
+      && sameFields(d.fields, names) && sameCommand(d.use, use))
+  }
+  const verdictMatches = (v, rule, use, now = Date.now()) => Boolean(rule) && v.expiresAt > now
+    && v.keyFp === slotVersion && v.revision === ruleRevision(rule) && v.cwd === runCwd
+    && sameFields(v.fields, names) && sameCommand(v.use, use)
+
+  async function autoDecide(candidates) {
+    const out = {
+      approved: [], denied: [], rest: [], notes: Object.create(null),
+    }
+    if (!candidates.length) return out
+    const a = autoNow()
+    const t = Date.now()
+    const rule = ruleFor(a)
+    const revision = ruleRevision(rule)
+    const canReview = rule && credentialsCurrent()
+    const toReview = []
+    for (const use of candidates) {
+      const d = denialFor(a, use, t)
+      if (d) {
+        out.denied.push({ use, until: d.until })
+        continue
+      }
+      if (!canReview) {
+        out.rest.push(use)
+        continue
+      }
+      const v = a.verdicts.find((x) => verdictMatches(x, rule, use, t))
+      if (v) {
+        out.approved.push({
+          use, by: 'ai-reuse', verdictId: v.id, reason: v.reason, reviewer: v.reviewer,
+        })
+        continue
+      }
+      toReview.push(use)
+    }
+    if (!toReview.length) return out
+    if (!reviewer) {
+      for (const use of toReview) {
+        out.rest.push(use)
+        out.notes[use] = '这台电脑上没有可用的 AI 审查（Claude Code 或 Codex），需要你来批'
+      }
+      return out
+    }
+
+    patch({ reviewing: toReview })
+    const results = await Promise.all(toReview.map(async (use) => {
+      let r
+      try {
+        r = await reviewer.review({
+          scene: rule.scene, projectRoot, cwd: runCwd, fields: names, use, purpose,
+        })
+      } catch (err) {
+        r = { decision: 'ask', reason: 'AI 审查出错', error: String(err?.message || err), reviewer: reviewer.name }
+      }
+      return { use, ...r }
+    }))
+    if (disposed) return out
+    patch({ reviewing: null })
+
+    const fresh = []
+    for (const r of results) {
+      audit('ai-reviewed', {
+        use: r.use, decision: r.decision, reason: r.reason, reviewer: r.reviewer, error: r.error ?? null,
+      })
+      if (r.decision === 'allow') {
+        fresh.push({
+          id: `v-${randomBytes(8).toString('hex')}`,
+          use: r.use,
+          fields: [...names],
+          keyFp: slotVersion,
+          revision,
+          cwd: runCwd,
+          at: Date.now(),
+          expiresAt: Date.now() + AI_REUSE_MS,
+          reason: r.reason,
+          reviewer: r.reviewer,
+        })
+      } else {
+        out.rest.push(r.use)
+        out.notes[r.use] = r.reason ? `AI 没把握：${r.reason}` : 'AI 没把握，需要你来批'
+      }
+    }
+    if (fresh.length) {
+      let accepted = []
+      try {
+        vault.updateAuto(projectRoot, (cur) => {
+          if (Date.now() < expiresAt && ruleRevision(ruleFor(cur)) === revision && credentialsCurrent()) {
+            accepted = fresh.filter(({ use }) => !denialFor(cur, use))
+          }
+          return { ...cur, verdicts: [...cur.verdicts, ...accepted] }
+        })
+      } catch (err) {
+        accepted = []
+        audit('verdict-save-failed', { error: String(err?.message || err) })
+      }
+      const current = autoNow()
+      for (const v of fresh) {
+        if (accepted.includes(v)) {
+          out.approved.push({ use: v.use, by: 'ai', verdictId: v.id, reason: v.reason, reviewer: v.reviewer })
+          continue
+        }
+        const denial = denialFor(current, v.use)
+        if (denial) out.denied.push({ use: v.use, until: denial.until })
+        else {
+          out.rest.push(v.use)
+          out.notes[v.use] = '审查期间授权或凭据发生变化，需要你确认'
+        }
+      }
+      // A cached allow found before awaiting other reviews can also be revoked.
+      out.approved = out.approved.filter((approval) => {
+        const denial = denialFor(current, approval.use)
+        if (!denial && credentialsCurrent() && current.verdicts.some((v) => v.id === approval.verdictId
+          && verdictMatches(v, ruleFor(current), approval.use))) return true
+        if (denial) out.denied.push({ use: approval.use, until: denial.until })
+        else out.rest.push(approval.use)
+        return false
+      })
+    }
+    return out
+  }
+
+  // Adds what autoDecide approved to the slot, and logs it.
+  function applyAuto(decided) {
+    for (const a of decided.approved) {
+      if (!includesUse(approvedUses, a.use)) approvedUses = [...approvedUses, a.use]
+      approvedBy.set(a.use, { by: a.by, verdictId: a.verdictId })
+      vaultAudit(a.by === 'ai' ? 'ai-approved' : 'ai-reused', {
+        pid, root: projectRoot, slot: id, use: a.use, verdict: a.verdictId, reason: a.reason, reviewer: a.reviewer,
+      })
+    }
+    patch({
+      uses: approvedUses,
+      autoApproved: decided.approved.map(({
+        use, by, verdictId, reason,
+      }) => ({
+        use, by, verdictId, reason,
+      })),
+      deniedUses: decided.denied,
+      declinedUses: [],
+    })
+  }
+
+  // The user's answer on the phone outranks any AI verdict: what they
+  // declined is turned away for DENIAL_MS and its verdicts are dropped; a
+  // change to the rule is theirs to make, and only here.
+  function recordUserDecision({ offeredNew, chosen, auto, openedAuto }) {
+    const declined = offeredNew.filter((u) => !includesUse(chosen, u))
+    const t = Date.now()
+    for (const use of declined) localDenials.set(commandKey(use), t + DENIAL_MS)
+    if (!persisted || !vault) return
+    if (auto && auto.on === openedAuto.on && auto.scene === openedAuto.scene) auto = null
+    if (!declined.length && !auto) return
+    let ruleChanged = false
+    try {
+      vault.updateAuto(projectRoot, (cur) => {
+        let { rules, verdicts, denials } = cur
+        if (declined.length) {
+          verdicts = verdicts.filter((v) => !(includesUse(declined, v.use) && sameFields(v.fields, names)))
+          denials = [
+            ...denials.filter((d) => !(includesUse(declined, d.use) && sameFields(d.fields, names))),
+            ...declined.map((use) => ({
+              use, fields: [...names], at: t, until: t + DENIAL_MS,
+            })),
+          ]
+        }
+        if (auto && ruleRevision(ruleFor(cur)) === openedAuto.revision) {
+          rules = rules.filter((r) => !sameFields(r.fields, names))
+          if (auto.on) rules = [...rules, { scene: auto.scene, fields: [...names], setAt: t, revision: randomBytes(12).toString('hex') }]
+          verdicts = verdicts.filter((v) => !sameFields(v.fields, names))
+          ruleChanged = true
+        }
+        return { rules, verdicts, denials }
+      })
+    } catch (err) {
+      audit('auto-save-failed', { error: String(err?.message || err) })
+      return
+    }
+    if (declined.length) vaultAudit('user-declined', { pid, root: projectRoot, slot: id, uses: declined })
+    if (ruleChanged) vaultAudit(auto.on ? 'auto-set' : 'auto-off', { pid, root: projectRoot, fields: names, scene: auto.on ? auto.scene : null })
+  }
+
+  // What the page's 「AI 自动审批」 card starts from. Read whether or not this
+  // slot is persisted yet: a confirm page shows the rule it is about to use.
+  const autoForForm = () => {
+    let a = emptyAuto()
+    try {
+      if (vault && projectRoot && saveAvailable) a = vault.auto(projectRoot)
+    } catch {
+      // unreadable: the card starts off
+    }
+    const rule = ruleFor(a)
+    return { on: Boolean(rule), scene: rule?.scene ?? '', revision: ruleRevision(rule) }
   }
 
   const fileForForm = (f, isNew) => ({
@@ -260,6 +512,7 @@ export async function runSecretDaemon({
       formExpiresAt: null,
       pendingUses: [],
       pendingFiles: [],
+      pendingRequestKey: null,
       formMode: null,
       formLevel: null,
       stage: filled ? 'filled' : 'starting',
@@ -326,32 +579,56 @@ export async function runSecretDaemon({
     }
   }
 
-  async function onSubmit(sub, mode, offeredFiles) {
+  function grantChosen(uses, files, { rememberedGrant, once }) {
+    for (const use of uses) {
+      approvedBy.set(use, { by: 'user', rememberedGrant, once })
+    }
+    for (const file of files) fileGrants.set(fileKey(file), { rememberedGrant, once })
+  }
+
+  async function onSubmit(sub, mode, offeredFiles, offeredNew, openedAuto) {
     const chosenFiles = offeredFiles.filter((f) => sub.files.includes(f.key)).map(plainFile)
+    const days = sub.remember ?? DEFAULT_REMEMBER_DAYS
 
     if (mode === 'approve') {
-      approvedUses = [...new Set([...approvedUses, ...sub.uses])]
+      if (!credentialsCurrent()) throw new FormError('保存的凭据已更改或过期，请在电脑上重新申请。')
+      approvedUses = uniqueCommands([...approvedUses, ...sub.uses])
       approvedFiles = unionFiles(approvedFiles, chosenFiles)
-      if (persisted) rememberApprovals(sub.uses, chosenFiles, { replaceApplicable: false })
+      const rememberedGrant = persisted && rememberApprovals(sub.uses, chosenFiles, { replaceApplicable: false, days })
+      grantChosen(sub.uses, chosenFiles, { rememberedGrant, once: days === 0 || (persisted && !rememberedGrant) })
+      recordUserDecision({ offeredNew, chosen: sub.uses, auto: sub.auto, openedAuto })
+      const declined = offeredNew.filter((u) => !includesUse(sub.uses, u))
       patch({
-        stage: 'filled', stageAt: Date.now(), uses: approvedUses, files: approvedFiles, pendingUses: [], pendingFiles: [], sessionToken: null,
+        stage: 'filled',
+        stageAt: Date.now(),
+        uses: approvedUses,
+        files: approvedFiles,
+        pendingUses: [],
+        pendingFiles: [],
+        sessionToken: null,
+        declinedUses: declined,
       })
-      audit('approved', { uses: sub.uses, files: chosenFiles.map((f) => f.out) })
+      audit('approved', {
+        uses: sub.uses, declined, files: chosenFiles.map((f) => f.out), remember: days,
+      })
       scheduleClose()
       return
     }
 
     let Kp = null
+    let keptVersion = null
     const all = { ...sub.values }
     try {
       if (sub.keep.length || sub.save) Kp = await unlockFor(sub)
+      if (disposed || Date.now() >= expiresAt) throw new FormError('这次申请已经过期，请在电脑上重新申请。')
       if (sub.keep.length) {
-        const { values: kv, failed } = vault.openFields(projectRoot, sub.keep, { Kp })
+        const { values: kv, failed, version } = vault.openFields(projectRoot, sub.keep, { Kp })
         if (failed.length) throw new FormError(`${failed.join('、')} 的保存记录校验没通过，请点「重新填写」。`)
         Object.assign(all, kv)
+        keptVersion = version
       }
       if (sub.save) {
-        vault.save(projectRoot, fields.map((f) => ({ name: f.name, kind: f.kind, value: all[f.name] })), {
+        slotVersion = vault.save(projectRoot, fields.map((f) => ({ name: f.name, kind: f.kind, value: all[f.name] })), {
           level: sub.save.level, days: sub.save.days, Kp,
         })
         persisted = true
@@ -362,6 +639,7 @@ export async function runSecretDaemon({
         if (dropped.length) removeSaved(projectRoot, dropped)
         if (sub.keep.length) vault.touch(projectRoot, sub.keep)
         persisted = sub.keep.length === names.length
+        slotVersion = persisted ? keptVersion : null
       }
     } finally {
       Kp?.fill(0)
@@ -372,7 +650,9 @@ export async function runSecretDaemon({
         pid, root: projectRoot, fields: sub.keep, slot: id, how: mode,
       })
     }
-    if (persisted) rememberApprovals(sub.uses, chosenFiles, { replaceApplicable: true })
+    const rememberedGrant = persisted && rememberApprovals(sub.uses, chosenFiles, { replaceApplicable: true, days })
+    grantChosen(sub.uses, chosenFiles, { rememberedGrant, once: days === 0 || (persisted && !rememberedGrant) })
+    recordUserDecision({ offeredNew, chosen: sub.uses, auto: sub.auto, openedAuto })
 
     const source = sub.keep.length === names.length ? 'saved' : 'form'
     const level = sub.save?.level ?? (sub.keep.length ? strictestLevel(sub.keep.map((n) => saved[n].level)) : null)
@@ -394,9 +674,12 @@ export async function runSecretDaemon({
   }
 
   async function openForm({
-    mode, offeredUses, offeredFiles = [], newUses = null,
+    mode, offeredUses, offeredFiles = [], newUses = null, notes = {}, requestKey = null,
   }) {
     if (form) throw new Error('a form is already open')
+    // The uses on this page nobody has said yes to before: left unticked,
+    // they count as the user's "no".
+    const offeredNew = mode === 'approve' ? [...offeredUses] : offeredUses.filter((u) => !includesUse(remembered.uses, u))
     const keys = mode === 'approve' ? null : generateServerKeys()
     const sessionToken = mintToken()
     const formExpiresAt = Date.now() + formTtlMinutes * 60_000
@@ -407,9 +690,12 @@ export async function runSecretDaemon({
       passphraseSet = false
     }
 
+    const showApprovalOptions = saveAvailable && (mode !== 'approve' || persisted)
+    const openedAuto = showApprovalOptions ? { show: true, ...autoForForm() } : { show: false }
     const server = createFormServer({
       purpose,
       projectRoot,
+      cwd: runCwd,
       fields: mode === 'approve' ? [] : fields,
       saved: mode === 'approve' ? {} : saved,
       uses: offeredUses,
@@ -424,16 +710,25 @@ export async function runSecretDaemon({
       graceMs: formExpiresAt - Date.now(),
       publicJwk: keys?.publicJwk ?? null,
       decrypt: keys ? (p, expected) => decryptSubmission(keys.privateKey, p, expected, { optional: [PASSPHRASE_FIELD] }) : null,
-      onSubmit: (s) => onSubmit(s, mode, offeredFiles),
+      // 「以后允许」 and the AI card only where approvals can be remembered:
+      // an approve page for a saved slot, or a page that can save.
+      remember: { show: showApprovalOptions },
+      auto: openedAuto,
+      notes,
+      onSubmit: (s) => onSubmit(s, mode, offeredFiles, offeredNew, openedAuto),
     })
     await new Promise((resolve, reject) => {
       server.once('error', reject)
       server.listen(0, '127.0.0.1', resolve)
     })
+    if (disposed) {
+      server.close()
+      return
+    }
     const formPort = server.address().port
 
     form = {
-      server, mode, formPort, offeredUses, offeredFiles, tunnelPid: null, expiryTimer: null,
+      server, mode, formPort, offeredUses, offeredFiles, requestKey, tunnelPid: null, expiryTimer: null,
     }
     patch({
       stage: 'starting',
@@ -496,7 +791,7 @@ export async function runSecretDaemon({
       if (!r || typeof r.template !== 'string' || typeof r.out !== 'string') {
         return { error: { code: 'bad-render', error: 'each render target needs a template and an output path' } }
       }
-      const ap = approvedFiles.find((f) => samePath(f.template, r.template) && samePath(f.out, r.out))
+      const ap = approvedFiles.find((f) => samePath(f.template, r.template) && samePath(f.out, r.out) && fileAllowed(f))
       if (!ap) {
         return {
           error: {
@@ -506,7 +801,7 @@ export async function runSecretDaemon({
           },
         }
       }
-      out.push(ap)
+      if (!out.includes(ap)) out.push(ap)
     }
     return { matched: out }
   }
@@ -568,14 +863,68 @@ export async function runSecretDaemon({
 
   // ---- IPC operations ----
 
-  function handleRun(req, sock) {
+  function withExecution(sock, perform) {
     if (!filled) return send(sock, { type: 'error', code: 'not-filled', error: 'nothing has been filled in yet — run `mp secret wait` first' })
+    const execute = () => {
+      if (disposed || Date.now() >= expiresAt || !credentialsCurrent()) {
+        return send(sock, { type: 'error', code: 'credentials-changed', error: 'the slot or its saved credentials have changed or expired; ask for a new slot' })
+      }
+      return perform()
+    }
+    try {
+      return persisted ? state.withVaultProjectLock(pid, execute) : execute()
+    } catch (err) {
+      audit('authorization-check-failed', { error: String(err?.message || err) })
+      return send(sock, { type: 'error', code: 'authorization-check-failed', error: 'could not verify current approval; no new execution was started' })
+    }
+  }
+
+  function forgetUse(use) {
+    approvedUses = approvedUses.filter((u) => u !== use)
+    approvedBy.delete(use)
+    patch({ uses: approvedUses })
+  }
+
+  function forgetFiles(files) {
+    if (!files.length) return
+    approvedFiles = approvedFiles.filter((f) => !files.includes(f))
+    for (const f of files) fileGrants.delete(fileKey(f))
+    patch({ files: approvedFiles })
+  }
+
+  function useAllowed(use, a = autoNow()) {
+    const approval = approvedBy.get(use)
+    if (!approval || denialFor(a, use)) return false
+    if (approval.verdictId) return a.verdicts.some((v) => v.id === approval.verdictId && verdictMatches(v, ruleFor(a), use))
+    if (approval.rememberedGrant || approval.by === 'remembered') {
+      return vault.lists(projectRoot).uses.some((e) => applicableUse(e) && liveUse(e) && sameCommand(e.use, use))
+    }
+    return true
+  }
+
+  function fileAllowed(file, lists) {
+    const approval = fileGrants.get(fileKey(file))
+    if (!approval) return false
+    if (!approval.rememberedGrant) return true
+    return (lists || vault.lists(projectRoot)).files.some((e) => appliesTo(e, names) && liveUse(e) && sameFile(e, file))
+  }
+
+  function consumeFiles(matched) {
+    forgetFiles(matched.filter((f) => fileGrants.get(fileKey(f))?.once))
+  }
+
+  function handleRun(req, sock) {
     const argv = Array.isArray(req.argv) ? req.argv : null
     if (!argv || !argv.length || argv.some((a) => typeof a !== 'string')) {
       return send(sock, { type: 'error', code: 'bad-argv', error: 'argv must be a non-empty list of strings' })
     }
+    if (runCwd && ((req.cwd !== undefined && (typeof req.cwd !== 'string' || normalizeRoot(req.cwd) !== runCwd))
+      || normalizeRoot(runCwd) !== runCwd)) {
+      return send(sock, { type: 'error', code: 'cwd-not-approved', error: `this slot is approved for working directory ${runCwd}; ask from the directory you intend to run in` })
+    }
     const use = findApprovedUse(approvedUses, argv)
-    if (!use) {
+    if (!use || !useAllowed(use)) {
+      if (use) forgetUse(use)
       audit('denied', { argv })
       return send(sock, {
         type: 'error',
@@ -590,6 +939,7 @@ export async function runSecretDaemon({
       audit('denied', { argv, renders: req.renders })
       return send(sock, { type: 'error', ...m.error })
     }
+    consumeFiles(m.matched)
     const r = renderAll(m.matched, (ap) => (ap.keep ? 'keep' : 'run'))
     if (r.error) return send(sock, { type: 'error', code: 'render-failed', error: r.error })
     const forRun = r.made.filter((x) => x.lifetime === 'run')
@@ -598,10 +948,12 @@ export async function runSecretDaemon({
     const env = { ...process.env }
     for (const [name, value] of values) env[name] = value
     const secrets = secretsForScrub()
+    const approval = approvedBy.get(use)
+    if (approval?.once) forgetUse(use)
 
     let child
     try {
-      child = spawnArgv(argv, { cwd: req.cwd || undefined, env, spawnFn })
+      child = spawnArgv(argv, { cwd: runCwd || req.cwd || undefined, env, spawnFn })
     } catch (err) {
       cleanup('spawn-failed')
       audit('spawn-failed', { argv, error: String(err?.message || err) })
@@ -639,7 +991,7 @@ export async function runSecretDaemon({
       done = true
       cleanup('run-ended')
       audit('run', {
-        argv, use, code, signal, ms: Date.now() - startedAt, rendered: r.made.map((x) => x.path),
+        argv, use, code, signal, ms: Date.now() - startedAt, rendered: r.made.map((x) => x.path), approvedBy: approval ?? null,
       })
       send(sock, { type: 'exit', code, signal })
     })
@@ -651,11 +1003,11 @@ export async function runSecretDaemon({
   }
 
   function handleRender(req, sock) {
-    if (!filled) return send(sock, { type: 'error', code: 'not-filled', error: 'nothing has been filled in yet — run `mp secret wait` first' })
     const renders = Array.isArray(req.renders) ? req.renders : []
     if (!renders.length) return send(sock, { type: 'error', code: 'bad-render', error: 'name at least one TEMPLATE=OUTPUT' })
     const m = matchApproved(renders)
     if (m.error) return send(sock, { type: 'error', ...m.error })
+    consumeFiles(m.matched)
     const r = renderAll(m.matched, (ap) => (ap.keep ? 'keep' : 'slot'))
     if (r.error) return send(sock, { type: 'error', code: 'render-failed', error: r.error })
     return send(sock, {
@@ -706,31 +1058,75 @@ export async function runSecretDaemon({
 
   async function handleReopen(req, sock) {
     if (!filled) return send(sock, { type: 'error', code: 'not-filled', error: 'nothing has been filled in yet' })
-    if (form) return send(sock, { type: 'error', code: 'form-open', error: 'a form link is already open for this slot; wait for it or let it expire' })
-    const offered = Array.isArray(req.uses) ? req.uses.filter((u) => typeof u === 'string' && u.trim()) : []
+    const offered = Array.isArray(req.uses) ? uniqueCommands(req.uses) : []
     const offeredFiles = Array.isArray(req.files)
       ? req.files.filter((f) => f && typeof f.template === 'string' && typeof f.out === 'string').map(plainFile)
       : []
     if (!offered.length && !offeredFiles.length) return send(sock, { type: 'error', code: 'bad-uses', error: 'no uses to approve' })
-    const fresh = offered.filter((u) => !approvedUses.includes(u))
-    const freshFiles = offeredFiles.filter((f) => !approvedFiles.some((a) => sameFile(a, f)))
-    if (!fresh.length && !freshFiles.length) return send(sock, { type: 'ok', alreadyApproved: true })
-
-    send(sock, { type: 'ok' })
+    const key = secretRequestKey(offered, offeredFiles)
+    if (reopening?.key === key) return send(sock, await reopening.result)
+    if (form?.requestKey === key) return send(sock, { type: 'ok', form: true })
+    if (form || reopening || starting) {
+      return send(sock, { type: 'error', code: 'form-open', error: 'an approval request is already in progress for this slot; wait for it or let it expire' })
+    }
+    const result = reopen(offered, offeredFiles, key).catch((err) => {
+      audit('reopen-failed', { error: String(err?.message || err) })
+      return { type: 'error', code: 'reopen-failed', error: 'could not check this approval request' }
+    })
+    reopening = { key, result }
     try {
-      await openForm({ mode: 'approve', offeredUses: fresh, offeredFiles: freshFiles.map((f) => fileForForm(f, true)) })
+      send(sock, await result)
+    } finally {
+      reopening = null
+    }
+  }
+
+  async function reopen(offered, offeredFiles, requestKey) {
+    if (!credentialsCurrent()) {
+      return { type: 'error', code: 'credentials-changed', error: 'the saved credentials have changed or expired; ask for a new slot' }
+    }
+    const a = autoNow()
+    for (const use of approvedUses.filter((u) => includesUse(offered, u) && !useAllowed(u, a))) forgetUse(use)
+    forgetFiles(approvedFiles.filter((f) => offeredFiles.some((r) => sameFile(f, r)) && !fileAllowed(f)))
+    const fresh = offered.filter((u) => !includesUse(approvedUses, u))
+    const freshFiles = offeredFiles.filter((f) => !approvedFiles.some((a) => sameFile(a, f)))
+    if (!fresh.length && !freshFiles.length) return { type: 'ok', alreadyApproved: true }
+
+    patch({ reopenError: null, stage: 'starting', stageAt: Date.now(), pendingRequestKey: requestKey })
+    const decided = await autoDecide(fresh)
+    if (disposed) return { type: 'error', code: 'slot-closed', error: 'this slot has closed' }
+    applyAuto(decided)
+    const summary = {
+      autoApproved: decided.approved.map(({
+        use, by, verdictId, reason,
+      }) => ({
+        use, by, verdictId, reason,
+      })),
+      denied: decided.denied,
+    }
+    if (!decided.rest.length && !freshFiles.length) {
+      patch({ stage: 'filled', stageAt: Date.now(), pendingRequestKey: null })
+      return { type: 'ok', form: false, ...summary }
+    }
+
+    try {
+      await openForm({
+        mode: 'approve', offeredUses: decided.rest, offeredFiles: freshFiles.map((f) => fileForForm(f, true)),
+        notes: decided.notes, requestKey,
+      })
     } catch (err) {
       closeForm('tunnel-failed')
-      patch({ reopenError: String(err?.message || err), stage: 'filled', stageAt: Date.now() })
+      patch({ reopenError: String(err?.message || err), stage: 'filled', stageAt: Date.now(), pendingRequestKey: null })
       audit('reopen-failed', { error: String(err?.message || err) })
     }
+    return { type: 'ok', form: true, ...summary }
   }
 
   function handle(req, sock) {
     switch (req?.op) {
       case 'status': return send(sock, statusPayload())
-      case 'run': return handleRun(req, sock)
-      case 'render': return handleRender(req, sock)
+      case 'run': return withExecution(sock, () => handleRun(req, sock))
+      case 'render': return withExecution(sock, () => handleRender(req, sock))
       case 'peek': return handlePeek(req, sock)
       case 'reopen': return handleReopen(req, sock)
       case 'forget':
@@ -794,6 +1190,7 @@ export async function runSecretDaemon({
 
   const shutdown = () => {
     if (disposed) return
+    disposed = true
     wipe('shutdown')
     if (process.platform !== 'win32') rmSync(ipcPath, { force: true })
     clearOwnedSecret(id, ownerPid)
@@ -840,14 +1237,15 @@ export async function runSecretDaemon({
   await prepareVault()
 
   const declared = unionFiles([], renders.map(plainFile))
-  const newUses = uses.filter((u) => !remembered.uses.includes(u))
+  const newUses = uses.filter((u) => !includesUse(remembered.uses, u))
   const newFiles = declared.filter((d) => !remembered.files.some((r) => sameFile(r, d)))
   const allSaved = () => !refill && names.length > 0 && names.every((n) => saved[n]?.status === 'saved')
 
   if (allSaved() && strictestLevel(names.map((n) => saved[n].level)) === 'auto') {
-    const { values: v, failed } = vault.openFields(projectRoot, names)
+    const { values: v, failed, version } = vault.openFields(projectRoot, names)
     if (!failed.length) {
       persisted = true
+      slotVersion = version
       vault.touch(projectRoot, names)
       vaultAudit('used', {
         pid, root: projectRoot, fields: names, slot: id, how: 'auto',
@@ -856,7 +1254,10 @@ export async function runSecretDaemon({
       const filledPatch = holdValues(v, {
         uses: remembered.uses, files: remembered.files, source: 'saved', level: 'auto',
       })
+      for (const u of remembered.uses) approvedBy.set(u, { by: 'remembered' })
+      for (const f of remembered.files) fileGrants.set(fileKey(f), { rememberedGrant: true })
       if (!newUses.length && !newFiles.length) {
+        starting = false
         patch({ ...filledPatch, stage: 'filled', stageAt: Date.now() })
         return handleResult
       }
@@ -864,15 +1265,27 @@ export async function runSecretDaemon({
       // stays 'starting' until the link is up, so `mp secret ask` waits for
       // the link instead of reporting "filled" and never showing it.
       patch({ ...filledPatch, stage: 'starting', stageAt: Date.now() })
+      // First the user's refusals, reusable verdicts and the AI reviewer;
+      // only what is left goes to the phone.
+      const decided = await autoDecide(newUses)
+      if (disposed) return handleResult
+      applyAuto(decided)
+      if (!decided.rest.length && !newFiles.length) {
+        starting = false
+        patch({ stage: 'filled', stageAt: Date.now() })
+        return handleResult
+      }
       try {
         await openForm({
-          mode: 'approve', offeredUses: newUses, offeredFiles: newFiles.map((f) => fileForForm(f, true)),
+          mode: 'approve', offeredUses: decided.rest, offeredFiles: newFiles.map((f) => fileForForm(f, true)), notes: decided.notes,
+          requestKey: secretRequestKey(uses, renders),
         })
       } catch (err) {
         closeForm('tunnel-failed')
         patch({ reopenError: String(err?.message || err), stage: 'filled', stageAt: Date.now() })
         audit('reopen-failed', { error: String(err?.message || err) })
       }
+      starting = false
       return handleResult
     }
     // Tampered with: ask for those again rather than trust them.
@@ -880,7 +1293,7 @@ export async function runSecretDaemon({
   }
 
   const mode = allSaved() ? 'confirm' : 'fill'
-  const offeredUses = [...new Set([...remembered.uses, ...uses])]
+  const offeredUses = uniqueCommands([...remembered.uses, ...uses])
   const offeredFiles = [
     ...remembered.files.map((f) => fileForForm(f, false)),
     ...newFiles.map((f) => fileForForm(f, mode === 'confirm')),
@@ -903,6 +1316,7 @@ export async function runSecretDaemon({
     })
     exitOnShutdown(1)
   }
+  starting = false
 
   return handleResult
 }

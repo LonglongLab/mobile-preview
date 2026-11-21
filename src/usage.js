@@ -137,7 +137,7 @@ export const COMMANDS = {
     rest: true,
     flags: {
       id: { value: '<id>', help: 'Which slot to run with (default: the only active one)' },
-      cwd: { value: '<dir>', help: 'Working directory for the command (default: the current one)' },
+      cwd: { value: '<dir>', help: 'Working directory (default: the current one). Must match the directory used to request the slot' },
       render: { value: '<TPL=OUT>', repeat: true, help: 'Write this approved config file before the command starts and delete it when the command exits' },
     },
   },
@@ -183,6 +183,7 @@ export const COMMANDS = {
       all: { help: 'Forget every slot, including stale ones' },
       saved: { help: 'Delete the values saved for this project instead — all of them, or only the NAMEs given' },
       files: { help: 'Delete the rendered files this project kept instead' },
+      auto: { help: 'Turn off AI auto-approval for this project and revoke AI verdicts. Recent refusals still apply. Only the phone can turn it on' },
     },
   },
   // The `interaction` group: a decision the user makes on a page rather than

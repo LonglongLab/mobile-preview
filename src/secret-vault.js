@@ -129,12 +129,19 @@ export function openValue(key, aad, { iv, ct } = {}) {
 const sortedNames = (names) => [...new Set(names)].sort()
 
 function canonicalLists({ uses = [], files = [] }) {
+  // `expiresAt` only when there is one: entries remembered before uses could
+  // expire serialize exactly as they did, so their HMAC still holds.
   const u = uses
-    .map((e) => ({ use: e.use, fields: sortedNames(e.fields || []) }))
+    .map((e) => ({
+      use: e.use, fields: sortedNames(e.fields || []),
+      ...(e.expiresAt === undefined ? {} : { expiresAt: e.expiresAt }),
+      ...(e.cwd === undefined ? {} : { cwd: e.cwd }),
+    }))
     .sort((a, b) => `${a.use}\n${a.fields}`.localeCompare(`${b.use}\n${b.fields}`))
   const f = files
     .map((e) => ({
       template: e.template, out: e.out, keep: Boolean(e.keep), fields: sortedNames(e.fields || []),
+      ...(e.expiresAt === undefined ? {} : { expiresAt: e.expiresAt }),
     }))
     .sort((a, b) => `${a.out}\n${a.template}\n${a.fields}`.localeCompare(`${b.out}\n${b.template}\n${b.fields}`))
   return JSON.stringify({ uses: u, files: f })
@@ -194,6 +201,117 @@ export function fileKey(f) {
   return `${f.template}\n${f.out}\n${f.keep ? 'keep' : ''}`
 }
 
+// 「以后允许这个操作」: how long a use approved on the phone is remembered.
+// 0 is 「仅这一次」— approved for this slot, not remembered. Entries from
+// before this choice existed carry no expiry and keep working.
+export const REMEMBER_DAYS = [0, 7, 30]
+export const DEFAULT_REMEMBER_DAYS = 7
+
+export function liveUse(entry, now = Date.now()) {
+  return entry.expiresAt === undefined || entry.expiresAt > now
+}
+
+// ---- AI auto-approval (2026-11-21 secret auto-approval plan) ----
+//
+// Kept in its own section of the project file under its own HMAC, apart from
+// the remembered uses. The CLI can disable its rules and verdicts without
+// the vault key (`mp secret forget --auto`) while keeping signed refusals.
+//
+// - rules:    [{ scene, fields, setAt }] — turned on, and described, only on the phone.
+// - verdicts: [{ id, use, fields, keyFp, sceneHash, at, expiresAt, reason, reviewer }]
+//             an AI approval, reused for AI_REUSE_MS. Never a refusal: the AI
+//             does not refuse, it hands the request to the user.
+// - denials:  [{ use, fields, at, until }] — the user said no; for DENIAL_MS
+//             the same request is turned away without asking anyone.
+export const AI_REUSE_MS = 30 * 60_000
+export const DENIAL_MS = 30 * 60_000
+export const SCENE_MAX_LENGTH = 500
+
+export const sameFields = (a, b) => JSON.stringify(sortedNames(a || [])) === JSON.stringify(sortedNames(b || []))
+
+export function sceneHash(scene) {
+  return createHash('sha256').update(String(scene ?? '')).digest('hex').slice(0, 16)
+}
+
+// Which saved values a verdict was given for. Saving a value again — a new
+// key, a rotated one — changes it, and the verdict no longer applies.
+export function keyFingerprint(metas) {
+  const parts = Object.entries(metas)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, m]) => JSON.stringify([name, m?.sha256_8, m?.savedAt, m?.iv, m?.ct, m?.level, m?.expiresAt]))
+  return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 16)
+}
+
+export function emptyAuto() {
+  return { rules: [], verdicts: [], denials: [] }
+}
+
+// Expired verdicts and denials are dropped whenever the section is written.
+export function pruneAuto(auto, now = Date.now()) {
+  return {
+    rules: auto?.rules || [],
+    verdicts: (auto?.verdicts || []).filter((v) => v.expiresAt > now),
+    denials: (auto?.denials || []).filter((d) => d.until > now),
+  }
+}
+
+function canonicalAuto(auto) {
+  const a = pruneAuto(auto, -Infinity)
+  const rules = a.rules
+    .map((r) => ({
+      scene: String(r.scene), fields: sortedNames(r.fields), setAt: r.setAt ?? null,
+      ...(r.revision === undefined ? {} : { revision: r.revision }),
+    }))
+    .sort((x, y) => `${x.fields}`.localeCompare(`${y.fields}`))
+  const verdicts = a.verdicts
+    .map((v) => ({
+      id: v.id, use: v.use, fields: sortedNames(v.fields), keyFp: v.keyFp, sceneHash: v.sceneHash, at: v.at, expiresAt: v.expiresAt, reason: v.reason ?? '', reviewer: v.reviewer ?? '',
+      ...(v.revision === undefined ? {} : { revision: v.revision }),
+      ...(v.cwd === undefined ? {} : { cwd: v.cwd }),
+    }))
+    .sort((x, y) => String(x.id).localeCompare(String(y.id)))
+  const denials = a.denials
+    .map((d) => ({
+      use: d.use, fields: sortedNames(d.fields), at: d.at, until: d.until,
+    }))
+    .sort((x, y) => `${x.use}\n${x.fields}\n${x.at}`.localeCompare(`${y.use}\n${y.fields}\n${y.at}`))
+  return JSON.stringify({ rules, verdicts, denials })
+}
+
+export function autoMac(K, pid, auto) {
+  const mk = Buffer.from(hkdfSync('sha256', K, Buffer.from(pid), 'mp-vault-auto-v1', 32))
+  return createHmac('sha256', mk).update(canonicalAuto(auto)).digest('base64')
+}
+
+function autoMacOk(K, pid, auto, mac) {
+  if (typeof mac !== 'string') return false
+  const a = Buffer.from(autoMac(K, pid, auto), 'base64')
+  const b = Buffer.from(mac, 'base64')
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+const autoIsEmpty = (a) => !a.rules.length && !a.verdicts.length && !a.denials.length
+
+// Disabling rules can be done without the key. Leave signed refusals intact.
+export function removeAuto(root) {
+  const pid = projectId(root)
+  const { status, value } = state.readVaultProject(pid)
+  if (status === 'corrupt' || !value?.auto) return { removed: false }
+  let removed = false
+  state.writeVaultProject(pid, (cur) => {
+    removed = Boolean(cur.auto?.rules?.length)
+    return removed ? { auto: null, autoMac: null, revokedAuto: cur.auto, revokedAutoMac: cur.autoMac } : {}
+  })
+  if (!removed) return { removed }
+  vaultAudit('auto-removed', { pid, root })
+  return { removed: true }
+}
+
+function activeAuto(value, now) {
+  const current = pruneAuto(value?.auto ?? value?.revokedAuto, now)
+  return value?.auto ? current : { ...emptyAuto(), denials: current.denials }
+}
+
 // ---- the vault ----
 
 export function vaultAudit(event, extra = {}) {
@@ -227,7 +345,15 @@ export function viewOf(value, pid, root, now = Date.now()) {
     fields[name] = { ...rest, status: fieldStatus(meta, now) }
   }
   return {
-    pid, root: value?.root ?? root, fields, uses: value?.uses || [], files: value?.files || [], exists: Boolean(value),
+    pid,
+    root: value?.root ?? root,
+    fields,
+    uses: value?.uses || [],
+    files: value?.files || [],
+    // Shown by `mp secret saved`; the CLI holds no key to check its HMAC, the
+    // daemon does before acting on any of it.
+    auto: activeAuto(value, now),
+    exists: Boolean(value),
   }
 }
 
@@ -334,12 +460,45 @@ export function createVault({ keystore, now = () => Date.now() } = {}) {
       return { uses, files, ok: true }
     },
 
+    // The auto-approval section, or an empty one if its HMAC does not hold —
+    // tampered with, it turns nothing on and approves nothing.
+    auto(root, k = K) {
+      const { pid, value } = raw(root)
+      const a = value?.auto ?? value?.revokedAuto
+      if (!a) return { ...emptyAuto(), ok: true }
+      const mac = value.auto ? value.autoMac : value.revokedAutoMac
+      if (!k || !autoMacOk(k, pid, a, mac)) {
+        vaultAudit('tamper', { pid, what: 'auto-approval rules' })
+        return { ...emptyAuto(), ok: false }
+      }
+      return { ...activeAuto(value, now()), ok: true }
+    },
+
+    // `update(current) → next`, under the project file's lock.
+    updateAuto(root, update) {
+      if (!K) throw new Error('the vault key is not loaded')
+      const { pid } = raw(root)
+      const k = K
+      let result = null
+      state.writeVaultProject(pid, (cur) => {
+        const existing = cur.auto ?? cur.revokedAuto
+        const ok = existing && autoMacOk(k, pid, existing, cur.auto ? cur.autoMac : cur.revokedAutoMac)
+        const next = pruneAuto(update(ok ? activeAuto(cur, now()) : emptyAuto()), now())
+        result = next
+        const cleared = { revokedAuto: null, revokedAutoMac: null }
+        if (autoIsEmpty(next)) return { ...cleared, auto: null, autoMac: null }
+        return { ...cleared, auto: next, autoMac: autoMac(k, pid, next) }
+      })
+      return result
+    },
+
     // Decrypts what it can. A field whose ciphertext or associated data does
     // not check out is reported, never returned.
     openFields(root, names, { Kp = null } = {}) {
       const { pid, value } = raw(root)
       const values = {}
       const failed = []
+      const metas = {}
       for (const name of names) {
         const meta = value?.fields?.[name]
         const key = meta?.level === 'passphrase' ? Kp : K
@@ -349,12 +508,20 @@ export function createVault({ keystore, now = () => Date.now() } = {}) {
         }
         try {
           values[name] = openValue(key, fieldAad(pid, { name, ...meta }), meta)
+          metas[name] = meta
         } catch {
           failed.push(name)
           vaultAudit('tamper', { pid, field: name })
         }
       }
-      return { values, failed }
+      return { values, failed, version: keyFingerprint(metas) }
+    },
+
+    fieldVersion(root, names) {
+      const fields = raw(root).value?.fields
+      const t = now()
+      if (!fields || names.some((n) => !fields[n] || fieldStatus(fields[n], t) !== 'saved')) return null
+      return keyFingerprint(Object.fromEntries(names.map((n) => [n, fields[n]])))
     },
 
     save(root, entries, { level, days, Kp = null }) {
@@ -364,7 +531,7 @@ export function createVault({ keystore, now = () => Date.now() } = {}) {
       const pid = projectId(root)
       const t = now()
       const expiresAt = expiresAtFor(days, t)
-      state.writeVaultProject(pid, (cur) => {
+      const saved = state.writeVaultProject(pid, (cur) => {
         const fields = { ...(cur.fields || {}) }
         for (const { name, kind, value } of entries) {
           const meta = { kind, level, savedAt: t, expiresAt, ...fingerprint(value) }
@@ -380,14 +547,22 @@ export function createVault({ keystore, now = () => Date.now() } = {}) {
       vaultAudit('saved', {
         pid, root, fields: entries.map((e) => e.name), level, expiresAt,
       })
+      return keyFingerprint(Object.fromEntries(entries.map(({ name }) => [name, saved.fields[name]])))
     },
 
     setLists(root, { uses, files }) {
+      vault.updateLists(root, () => ({ uses, files }))
+    },
+
+    updateLists(root, update) {
       if (!K) throw new Error('the vault key is not loaded')
       const { pid, value } = raw(root)
       if (!value) return
-      const lists = { uses, files }
-      state.writeVaultProject(pid, { uses, files, mac: listsMac(K, pid, lists) })
+      state.writeVaultProject(pid, (cur) => {
+        const existing = { uses: cur.uses || [], files: cur.files || [] }
+        const lists = update(macOk(K, pid, existing, cur.mac) ? existing : { uses: [], files: [] })
+        return { ...lists, mac: listsMac(K, pid, lists) }
+      })
     },
 
     touch(root, names) {

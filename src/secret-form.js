@@ -3,7 +3,8 @@ import { basename, relative } from 'node:path'
 import { createAccessGate, json, notFound, readBody } from './http-util.js'
 import { BROWSER_ENCRYPT_JS } from './secret-crypto.js'
 import {
-  DEFAULT_EXPIRY_DAYS, DEFAULT_LEVEL, EXPIRY_DAYS, LEVELS, PASSPHRASE_MIN_LENGTH, strictestLevel,
+  DEFAULT_EXPIRY_DAYS, DEFAULT_LEVEL, DEFAULT_REMEMBER_DAYS, EXPIRY_DAYS, LEVELS, PASSPHRASE_MIN_LENGTH,
+  REMEMBER_DAYS, SCENE_MAX_LENGTH, strictestLevel,
 } from './secret-vault.js'
 
 // The page a phone opens to hand values to the daemon. It borrows the
@@ -135,6 +136,9 @@ input::-ms-reveal{display:none}
 .seg input:checked+span{background:var(--card);color:var(--ink);font-weight:650;box-shadow:0 1px 3px rgba(0,0,0,.14)}
 .seg input:focus-visible+span{outline:2px solid var(--accent)}
 .hint{margin:12px 0 0;font-size:12.5px;color:var(--muted)}
+.seg.three{grid-template-columns:repeat(3,1fr)}
+.box textarea.prose{min-height:88px;font-family:inherit;font-size:15px}
+.item-note.why{color:var(--muted)}
 .names{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0;padding:0;list-style:none}
 .names li{padding:4px 10px;border-radius:8px;background:var(--field);font-size:13px}
 .trust{display:flex;gap:8px;align-items:flex-start;margin:4px 0 0;padding:0 6px 14px;color:var(--muted);font-size:12.5px;line-height:1.6}
@@ -263,11 +267,34 @@ function sw(attr) {
   return `<span class="sw"><input type="checkbox" role="switch" ${attr} checked><span class="track"></span></span>`
 }
 
-function useHtml(use, i, isNew) {
+function useHtml(use, i, isNew, note) {
   return `<label class="item"><span class="tile dim">${ICON.term}</span>`
     + '<span class="item-main"><span class="kicker">运行命令</span>'
-    + `<code class="item-title">${esc(use)}</code></span>`
+    + `<code class="item-title">${esc(use)}</code>`
+    + `${note ? `<span class="item-note why">${esc(note)}</span>` : ''}</span>`
     + `${isNew ? '<span class="badge">新</span>' : ''}${sw(`data-use="${i}"`)}</label>`
+}
+
+// 「仅这一次」or「以后允许」, for the uses and files ticked on this page.
+function rememberHtml() {
+  const opts = REMEMBER_DAYS.map((d) => `<label><input type="radio" name="remember" value="${d}"${d === DEFAULT_REMEMBER_DAYS ? ' checked' : ''}>`
+    + `<span>${d ? `以后 ${d} 天` : '仅这一次'}</span></label>`).join('')
+  return '<div id="remember"><div class="sub-label">批准以后</div>'
+    + `<div class="seg three" role="radiogroup" aria-label="批准以后">${opts}</div>`
+    + '<p class="hint">选了天数，到期前 AI 再跑同样的命令不用再问你。</p></div>'
+}
+
+// The scene the AI reviewer judges new commands against. Only set here, on
+// the phone; the computer can only turn it off (`mp secret forget --auto`).
+function autoHtml(auto) {
+  return '<section class="card" id="auto-card">'
+    + '<label class="head"><span class="grow"><span class="card-title" style="display:block">AI 自动审批</span>'
+    + '<span class="card-sub" style="display:block;margin:2px 0 0">AI 以后要跑新命令时，先交给另一个 AI 按你写的场景判断，拿不准才问你。同一条命令批过后 30 分钟内不再重复判断。</span></span>'
+    + `<span class="sw"><input type="checkbox" role="switch" id="auto"${auto.on ? ' checked' : ''}><span class="track"></span></span></label>`
+    + `<div class="field" id="auto-opts" style="padding:12px 0 0"${auto.on ? '' : ' hidden'}>`
+    + `<div class="box"><textarea class="prose" id="auto-scene" maxlength="${SCENE_MAX_LENGTH}" placeholder="例如：本项目的测试构建可以上传到测试桶，也可以验证上传权限">${esc(auto.scene)}</textarea></div>`
+    + '<p class="err" data-err="__auto"></p>'
+    + '<p class="hint">只管这个项目、这几个字段。会读出值、删改数据的命令，AI 被要求交回给你。</p></div></section>'
 }
 
 function fileHtml(f, i, projectRoot) {
@@ -305,6 +332,11 @@ function needPassphrase() {
   var kept = all('[data-keep]').some(function (el) { return el.checked && el.getAttribute('data-level') === 'passphrase' })
   return kept || (saveOn() && pick('level', 'auto') === 'passphrase')
 }
+// Approvals are remembered, and the AI card applies, only when these values
+// end up saved on the computer.
+function canRemember() {
+  return MP.mode === 'approve' || saveOn() || (MP.fieldCount > 0 && keptNames().length === MP.fieldCount)
+}
 function sync() {
   all('[data-keep]').forEach(function (el) {
     var box = el.closest('.field').querySelector('.input')
@@ -314,7 +346,12 @@ function sync() {
   if (opts) opts.hidden = !saveOn()
   var pp = $('#pp')
   if (pp) pp.hidden = !needPassphrase()
+  var rem = $('#remember'), ac = $('#auto-card'), ao = $('#auto-opts'), ab = $('#auto')
+  if (rem) rem.hidden = !canRemember()
+  if (ac) ac.hidden = !canRemember()
+  if (ao && ab) ao.hidden = !ab.checked
 }
+function shown(el) { return !!el && !el.hidden && !el.closest('[hidden]') }
 function say(msg) { statusEl.textContent = msg || '' }
 function setErr(key, msg) {
   var el = document.querySelector('[data-err="' + key + '"]')
@@ -341,6 +378,11 @@ document.addEventListener('input', function (e) {
   if (!document.querySelector('.bad')) say('')
 })
 sync()
+var reject = $('#reject')
+if (reject) reject.addEventListener('click', function () {
+  all('[data-use],[data-file]').forEach(function (el) { el.checked = false })
+  form.requestSubmit()
+})
 var refill = $('#refill')
 if (refill) refill.addEventListener('click', function () {
   all('.refill-only').forEach(function (el) { el.hidden = false })
@@ -374,6 +416,17 @@ form.addEventListener('submit', async function (ev) {
   var payload = { uses: [], files: [] }
   all('[data-use]').forEach(function (el) { if (el.checked) payload.uses.push(MP.uses[Number(el.getAttribute('data-use'))]) })
   all('[data-file]').forEach(function (el) { if (el.checked) payload.files.push(MP.files[Number(el.getAttribute('data-file'))]) })
+  if (shown($('#remember'))) payload.remember = Number(pick('remember', '7'))
+  if (shown($('#auto-card'))) {
+    var on = $('#auto').checked, scene = $('#auto-scene').value.trim()
+    if (on && !scene) {
+      setErr('__auto', '写一句允许 AI 做什么，例如上传到哪个桶')
+      $('#auto-scene').scrollIntoView({ block: 'center', behavior: 'smooth' })
+      say('还有几项没弄好，已经标红')
+      return
+    }
+    payload.auto = { on: on, scene: on ? scene : '' }
+  }
   var keep = []
   try {
     if (MP.mode !== 'approve') {
@@ -423,7 +476,9 @@ form.addEventListener('submit', async function (ev) {
       if (/主密码/.test(m) && $('#pp1')) setErr('__pp', m)
       throw new Error(m)
     }
-    done(MP.mode === 'approve' ? '已批准，电脑那边可以接着用了。'
+    done(MP.mode === 'approve' && !payload.uses.length && !payload.files.length
+      ? '已拒绝。30 分钟内 AI 再要同样的命令会被直接挡下。'
+      : MP.mode === 'approve' ? '已批准，电脑那边可以接着用了。'
       : payload.save ? '值已经加密交给你的电脑，并按「' + LEVEL_NAME[payload.save.level] + '」保存在那台电脑上。'
       : keep.length === MP.fieldCount ? '用的是保存过的值，电脑那边可以接着用了。'
       : '值已经加密交给你的电脑，只留在内存里，没有保存。')
@@ -435,9 +490,10 @@ form.addEventListener('submit', async function (ev) {
 `
 
 export function renderFormPage({
-  purpose, projectRoot = null, fields = [], saved = {}, uses = [], newUses = null, files = [],
+  purpose, projectRoot = null, cwd = projectRoot, fields = [], saved = {}, uses = [], newUses = null, files = [],
   mode = 'fill', refill = false, save = { available: false, passphraseSet: false },
   savedFields = [], publicJwk = null, now = Date.now(), remainingMs = null,
+  remember = { show: false }, auto = { show: false }, notes = {},
 }) {
   const approve = mode === 'approve'
   const confirm = mode === 'confirm'
@@ -450,6 +506,7 @@ export function renderFormPage({
 
   const chips = [
     projectRoot ? `<span class="chip" title="${esc(projectRoot)}">${ICON.folder}<span>${esc(basename(projectRoot))}</span></span>` : '',
+    cwd && cwd !== projectRoot ? `<span class="chip" title="${esc(cwd)}">${ICON.term}<span>${esc(projectRoot ? relative(projectRoot, cwd) : cwd)}</span></span>` : '',
     remainingMs !== null ? `<span class="chip">${ICON.clock}<span id="ttl"></span></span>` : '',
   ].join('')
 
@@ -460,12 +517,12 @@ export function renderFormPage({
     : `<section class="card"><h2 class="card-title">${confirm ? '已保存的凭证' : '凭证'}</h2>`
       + `<div class="fields">${fields.map((f) => fieldHtml(f, saved, { mode, refill, now })).join('')}</div></section>`
 
-  const items = uses.map((u, i) => useHtml(u, i, Boolean(newUses?.includes(u))))
+  const items = uses.map((u, i) => useHtml(u, i, Boolean(newUses?.includes(u)), notes[u]))
     .concat(files.map((f, i) => fileHtml(f, i, projectRoot)))
   const usesCard = items.length
     ? `<section class="card"><h2 class="card-title">${approve ? '新的用途' : '允许 AI 用这些值'}</h2>`
       + '<p class="card-sub">只有打开的这几项能用这些值，AI 自己看不到值。</p>'
-      + `<div class="list">${items.join('')}</div></section>`
+      + `<div class="list">${items.join('')}</div>${remember.show ? rememberHtml() : ''}</section>`
     : (approve ? '' : '<section class="card"><h2 class="card-title">用途</h2><p class="card-sub" style="margin-bottom:0">'
       + 'AI 没有声明用途。之后它要用这些值时，会再发一条链接请你批准。</p></section>')
 
@@ -474,9 +531,10 @@ export function renderFormPage({
   // Confirm: the passphrase is what the page is asking for, so it sits right
   // under the saved fields. Fill: it belongs to the level just picked, so it
   // follows the save card.
+  const autoCard = auto.show ? autoHtml(auto) : ''
   const body = confirm
-    ? `${fieldCard}${pp}${usesCard}${saveCard}`
-    : `${fieldCard}${usesCard}${saveCard}${pp}`
+    ? `${fieldCard}${pp}${usesCard}${autoCard}${saveCard}`
+    : `${fieldCard}${usesCard}${saveCard}${autoCard}${pp}`
   const button = approve ? '批准' : confirm ? '使用已保存的值' : '加密并提交'
   const trust = approve
     ? '批准的只是用途，值不经过这个页面。'
@@ -494,7 +552,7 @@ ${body}
 <p class="trust">${ICON.shield}<span>${trust}</span></p>
 <div class="bar"><div id="status" class="status" role="status"></div>
 <button id="submit" class="primary" type="submit"><span class="spin"></span><span class="btn-label">${button}</span></button>
-${confirm ? '<button id="refill" class="ghost" type="button">重新填写</button>' : ''}</div>
+${confirm ? '<button id="refill" class="ghost" type="button">重新填写</button>' : ''}${approve && items.length ? '<button id="reject" class="ghost" type="button">都不允许</button>' : ''}</div>
 </form>
 </main>
 <script>var MP=${jsonForScript({
@@ -523,6 +581,7 @@ export class FormError extends Error {
 export function createFormServer({
   purpose,
   projectRoot = null,
+  cwd = projectRoot,
   fields = [],
   saved = {},
   uses = [],
@@ -537,6 +596,9 @@ export function createFormServer({
   graceMs = 10 * 60_000,
   publicJwk = null,
   decrypt = null,
+  remember = { show: false },
+  auto = { show: false },
+  notes = {},
   onSubmit,
   maxBodyBytes = 64 * 1024,
   maxFailures = 10,
@@ -562,6 +624,7 @@ export function createFormServer({
   const page = () => renderFormPage({
     purpose,
     projectRoot,
+    cwd,
     fields,
     saved,
     uses,
@@ -572,6 +635,9 @@ export function createFormServer({
     save,
     savedFields,
     publicJwk,
+    remember,
+    auto,
+    notes,
     now: Date.now(),
     remainingMs: Number.isFinite(expiresAt) ? Math.max(0, expiresAt - Date.now()) : null,
   })
@@ -613,6 +679,23 @@ export function createFormServer({
         return json(res, 400, { error: '勾选了未提供的文件' })
       }
       const approvedFiles = [...new Set(rawFiles)]
+
+      let rememberDays
+      if (payload.remember !== undefined && payload.remember !== null) {
+        if (!remember.show || !REMEMBER_DAYS.includes(payload.remember)) return json(res, 400, { error: '「批准以后」的选项不对' })
+        rememberDays = payload.remember
+      }
+      let autoChoice = null
+      if (payload.auto !== undefined && payload.auto !== null) {
+        const a = payload.auto
+        if (!auto.show || typeof a !== 'object' || typeof a.on !== 'boolean' || typeof a.scene !== 'string') {
+          return json(res, 400, { error: 'AI 自动审批的选项不对' })
+        }
+        const scene = a.scene.trim()
+        if (a.on && !scene) return json(res, 400, { error: '打开 AI 自动审批，要写一句允许的场景' })
+        if (scene.length > SCENE_MAX_LENGTH) return json(res, 400, { error: `场景最多 ${SCENE_MAX_LENGTH} 个字` })
+        autoChoice = { on: a.on, scene: a.on ? scene : '' }
+      }
 
       let values = null
       let keep = []
@@ -658,7 +741,7 @@ export function createFormServer({
 
       try {
         await onSubmit?.({
-          values, uses: approved, files: approvedFiles, keep, save: saveChoice, passphrase,
+          values, uses: approved, files: approvedFiles, keep, save: saveChoice, passphrase, remember: rememberDays, auto: autoChoice,
         })
       } catch (err) {
         if (err?.closeForm) submitted = true

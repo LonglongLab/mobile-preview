@@ -79,7 +79,7 @@ saved encrypted on this computer, then used at the level you picked (auto / one 
 | | `--ttl <min>` | 120 | Minutes the values stay in memory once they arrive, 1 to 1440 |
 | | `--form-ttl <min>` | 30 | Minutes the form link stays open, 1 to 60 |
 | `secret wait` | `--timeout <sec>` | 540 | Seconds before giving up; the link stays open regardless |
-| `secret run` | `--cwd <dir>` | current directory | Working directory. Usage is `mp secret run [options] -- <command…>` |
+| `secret run` | `--cwd <dir>` | current directory | Working directory, which must match the directory used to request the slot. Usage is `mp secret run [options] -- <command…>` |
 | | `--render <TPL=OUT>` | none | Write this approved config file before the command starts; delete it when the command exits |
 | `secret render` | `<TPL=OUT…>` | none | Write approved config files; deleted when the slot ends unless approved to keep |
 | `secret peek` | `<file>` | none | Show a file mp wrote, with every value redacted |
@@ -87,6 +87,7 @@ saved encrypted on this computer, then used at the level you picked (auto / one 
 | `secret forget` | `--all` | off | Forget every slot, including stale ones |
 | | `--saved [NAME…]` | off | Delete the values saved for this project instead: all, or only the NAMEs given |
 | | `--files` | off | Delete the rendered files this project kept instead |
+| | `--auto` | off | Turn off AI auto-approval for this project and revoke AI verdicts. Recent refusals still apply. Only the phone can turn it on |
 
 ## mp interaction
 

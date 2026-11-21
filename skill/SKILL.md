@@ -57,7 +57,9 @@ printed link as a bare line, then `mp secret wait --id <id>` and
 `mp secret run --id <id> -- <command>`. `wait` reports lengths and SHA-256
 prefixes, never values, and no command prints one. `run` only accepts a command
 the user ticked on the phone, word for word; more commands are approved with
-`mp secret ask --id <id> --use "<command>"`. Never wrap a run in `sh -c` /
+`mp secret ask --id <id> --use "<command>"` — if the user turned on AI
+auto-approval on the phone, a reviewer may approve it with no link; a command
+the user declined stays declined, ask them in the chat. Never wrap a run in `sh -c` /
 `cmd /c` / `node -e` or pass anything that prints the environment.
 `mp secret forget --id <id>` when done.
 

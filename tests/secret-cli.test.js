@@ -229,7 +229,7 @@ test('两个活槽位时 wait / run / forget 不猜，要求 --id', async () => 
   }
 })
 
-test('ask --id 追加用途：daemon 重开 approve 表单，CLI 打印新链接', async () => {
+test('ask --id 追加用途：同一命令共用确认链接，不同命令须等当前请求结束', async () => {
   const { id, handle } = await startDaemon()
   try {
     await fill(id, handle)
@@ -241,9 +241,13 @@ test('ask --id 追加用途：daemon 重开 approve 表单，CLI 打印新链接
     assert.deepEqual(out.pendingUses, ['node deploy.js'])
     assert.match(out.url, /__mp_token=/)
 
-    const again = await mp(['secret', 'ask', '--id', id, '--use', 'node deploy.js'])
-    assert.equal(again.status, 1)
-    assert.match(again.stderr, /already open/)
+    const again = await mp(['secret', 'ask', '--id', id, '--use', 'node  deploy.js', '--json'])
+    assert.equal(again.status, 0, again.stderr)
+    assert.equal(JSON.parse(again.stdout).url, out.url)
+
+    const other = await mp(['secret', 'ask', '--id', id, '--use', 'node check.js', '--json'])
+    assert.equal(other.status, 1)
+    assert.match(other.stderr + other.stdout, /already in progress/)
   } finally {
     handle.dispose()
   }

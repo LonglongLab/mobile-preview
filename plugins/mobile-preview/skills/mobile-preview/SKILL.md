@@ -244,6 +244,12 @@ transcript, in your context and in every later turn. Collect it through
    `dotenv` does not override a variable already in the environment.
 5. Need another command? `mp.cmd secret ask --id <id> --use "<command>"` sends
    the phone a link to approve just that; the values are not re-entered.
+   If the user turned on "AI 自动审批" on the phone, an independent AI reviewer
+   checks the command against their scene first (up to two minutes) and may
+   approve it with no link — `approved by the AI reviewer` — or send the link
+   with its doubt. `declined by the user` means they said no on the phone:
+   do not rephrase the same command to get around it, ask them in the chat.
+   Never run `mp.cmd secret forget --auto` unless the user asks you to.
 6. `mp.cmd secret forget --id <id>` when the task is done. `mp.cmd secret status`
    lists what is held.
 

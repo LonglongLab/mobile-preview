@@ -1,8 +1,9 @@
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, statSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
-import { createHash } from 'node:crypto'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 import { SCOPE } from './prompt-policy.mjs'
 
 // What the triggers share: one note per session, initialized by SessionStart
@@ -224,28 +225,162 @@ export function steeredFromPhone(env = process.env) {
   return desktopSteeringStatus(env) === true
 }
 
+function writeJsonAtomic(filePath, data) {
+  const dir = dirname(filePath)
+  const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(tmp, JSON.stringify(data), 'utf8')
+    renameSync(tmp, filePath)
+    return true
+  } catch {
+    try { rmSync(tmp, { force: true }) } catch { /* Best-effort temp cleanup. */ }
+    return false
+  }
+}
+
+export function isSubagentPayload(payload) {
+  return Boolean(payload?.agent_id)
+    || Boolean(payload?.parentConversationId)
+    || payload?.source === 'subagent'
+    || payload?.trajectorySource === 'CORTEX_TRAJECTORY_SOURCE_SUBAGENT'
+}
+
+const HAPPY_PACKAGE = /[\\/]node_modules[\\/](@[^\\/]+[\\/])?happy(-[a-z]+)?[\\/]/i
+const REMOTE_ENTRYPOINT = /^(?:remote(?:_|$)|ssh-remote$)/i
+
+export function envSaysHardRemote(env = process.env) {
+  if (env.CLAUDE_CODE_REMOTE === 'true') return true
+  if (env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge') return true
+  if (REMOTE_ENTRYPOINT.test(String(env.CLAUDE_CODE_ENTRYPOINT ?? ''))) return true
+  if (HAPPY_PACKAGE.test(String(env.CLAUDE_CODE_EXECPATH ?? ''))) return true
+  return Object.keys(env).some((name) => name.startsWith('HAPPY_'))
+}
+
+export function hasHappyWake(sessionId, env = process.env) {
+  const id = String(sessionId ?? '')
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || id.includes('..')) return false
+  return existsSync(join(stateDir(env), 'happy-wake', `${id}.json`))
+}
+
+export function claudeLocalUnbridged(env = process.env) {
+  if (!env.CLAUDECODE) return false
+  const pid = String(env.CLAUDE_PID ?? '')
+  if (!/^\d+$/.test(pid)) return false
+  if (env.CLAUDE_CODE_HOST_SESSION_ID || env.CLAUDE_CODE_BRIDGE_SESSION_ID) return false
+  if (env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT) return false
+  if (envSaysHardRemote(env)) return false
+  const claudeDir = env.MP_CLAUDE_DIR || join(env.USERPROFILE || env.HOME || homedir(), '.claude')
+  const sessionFile = join(claudeDir, 'sessions', `${pid}.json`)
+  try {
+    if (!existsSync(sessionFile)) return false
+    const data = JSON.parse(readFileSync(sessionFile, 'utf8'))
+    return Boolean(data && typeof data === 'object' && !data.bridgeSessionId)
+  } catch {
+    return false
+  }
+}
+
+function deviceModePath(env) {
+  return join(stateDir(env), 'device-mode.json')
+}
+
+export function readDeviceMode(env = process.env) {
+  try {
+    const value = JSON.parse(readFileSync(deviceModePath(env), 'utf8'))
+    if (!value || (value.mode !== 'local' && value.mode !== 'remote')) return null
+    return {
+      mode: value.mode,
+      at: Number(value.at ?? 0),
+      ...(typeof value.source === 'string' ? { source: value.source } : {}),
+      ...(typeof value.host === 'string' ? { host: value.host } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function writeDeviceMode(mode, { source = 'manual', host = null, at = Date.now() } = {}, env = process.env) {
+  if (mode !== 'local' && mode !== 'remote') return null
+  const next = {
+    mode,
+    at,
+    source,
+    ...(host ? { host } : {}),
+  }
+  return writeJsonAtomic(deviceModePath(env), next) ? next : null
+}
+
+export function clearDeviceMode(env = process.env) {
+  try {
+    rmSync(deviceModePath(env), { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function syncGlobalDeviceMode(mode, meta = {}, env = process.env) {
+  const current = readDeviceMode(env)
+  if (current?.mode === mode) return current
+  return writeDeviceMode(mode, meta, env)
+}
+
+export function syncTurnDeviceMode(sessionId, mark, { checkDesktop = false, host = null, env = process.env } = {}) {
+  if (checkDesktop) {
+    const desktop = desktopSteeringStatus(env)
+    if (desktop !== null) {
+      syncGlobalDeviceMode(desktop ? 'remote' : 'local', { source: 'auto:claude-desktop', host: 'claude-desktop' }, env)
+      return mark
+    }
+  }
+  const detectedHost = host
+    || (env.CLAUDECODE ? 'claude-code' : (env.ANTIGRAVITY_CONVERSATION_ID ? 'antigravity' : 'codex'))
+  if (sessionId && hasHappyWake(sessionId, env)) {
+    if (!mark?.remote) mark = writeMark(sessionId, { remote: true, via: 'happy-wake' }, env) ?? mark
+    syncGlobalDeviceMode('remote', { source: 'auto:happy', host: detectedHost }, env)
+    return mark
+  }
+  if (mark?.remote || envSaysHardRemote(env)) {
+    const source = mark?.via === 'process-tree'
+      ? 'auto:happy'
+      : (envSaysHardRemote(env) && !mark?.via ? 'auto:env' : 'auto:remote')
+    syncGlobalDeviceMode('remote', { source, host: detectedHost }, env)
+  }
+  return mark
+}
+
 // How many times the hooks may ask "远端 or 本机?" in one session before they
 // stop asking. A user who does not answer the exact word twice is not going
 // to on the third try, and asking every turn is the nuisance these hooks exist
 // to avoid.
 export const MAX_CONFIRM_ASKS = 2
 
-// A human can confirm the mode once for this session when Codex cannot tell
-// who sent a message. Explicit local confirmation silences the question, but
-// never overrides a live Happy or Claude phone signal.
-//
-// `local` is only true when something positively said "at this computer" —
-// the desktop app's per-message flag or the user's own answer. Giving up on
-// the question counts as confirmed (stop asking) but not as local.
+// Resolution precedence:
+// L1: Live hard remote (Happy, Claude Web/Bridge) — localhost is unreachable.
+// L2: Claude Desktop per-message steering (bidirectional).
+// L3: Explicit per-session override (`--session`) when newer than global mode.
+// L4: Global dynamic device mode (`device-mode.json`).
+// L5: Positive proof of local unbridged Claude CLI/VS Code process.
+// L6: Unknown (up to MAX_CONFIRM_ASKS confirmations).
 export function remoteStatus(mark, env = process.env) {
-  if (mark?.remote) return { remote: true, confirmed: true, local: false }
+  if (mark?.remote || envSaysHardRemote(env)) return { remote: true, confirmed: true, local: false }
   // Claude desktop reports both directions per message. A stale manual choice
   // must not keep it remote after that host reports a local message.
   const desktop = desktopSteeringStatus(env)
   if (desktop !== null) return { remote: desktop, confirmed: true, local: !desktop }
+  const globalMode = readDeviceMode(env)
   if (typeof mark?.manualRemote === 'boolean') {
-    return { remote: mark.manualRemote, confirmed: true, local: !mark.manualRemote }
+    const sessionAt = Number(mark.manualRemoteAt ?? mark.at ?? 0)
+    const globalAt = Number(globalMode?.at ?? 0)
+    if (!globalMode || sessionAt >= globalAt) {
+      return { remote: mark.manualRemote, confirmed: true, local: !mark.manualRemote }
+    }
   }
+  if (globalMode?.mode === 'remote' || globalMode?.mode === 'local') {
+    return { remote: globalMode.mode === 'remote', confirmed: true, local: globalMode.mode === 'local' }
+  }
+  if (claudeLocalUnbridged(env)) return { remote: false, confirmed: true, local: true }
   const gaveUp = Number(mark?.confirmAsks ?? 0) >= MAX_CONFIRM_ASKS
   return { remote: false, confirmed: gaveUp, local: false }
 }
@@ -257,13 +392,12 @@ export function recordConfirmAsk(sessionId, mark, env = process.env) {
   }, env)
 }
 
-// Shared by the PreToolUse and Stop hooks. The session id goes into the
-// fallback command: outside Codex nothing in the shell environment names the
-// session, so a bare `mp remote on` has nothing to key the choice by.
+// Shared by the PreToolUse and Stop hooks.
 export function confirmReason(sessionId, lead) {
   const session = markPath(sessionId, process.env) ? ` --session ${sessionId}` : ''
+  const scopeHint = session ? ` (add \`${session.trim()}\` for this session only)` : ''
   return `${lead} Device unknown: ask in chat "Are you using this session from a phone or other remote device? Reply only 远端 or 本机." and end the turn; do not use an asynchronous question tool. `
-    + `The next exact reply is saved; fallback: \`mp remote on${session}\` / \`mp remote off${session}\`. `
+    + `The next exact reply is saved globally; fallback: \`mp remote on\` / \`mp remote off\`${scopeHint}. `
     + `Do not infer remote mode or open a tunnel. ${SCOPE}`
 }
 
@@ -292,13 +426,7 @@ export function readSettings(env = process.env) {
 
 export function writeSettings(patch, env = process.env) {
   const next = { ...readSettings(env), ...patch }
-  try {
-    mkdirSync(stateDir(env), { recursive: true })
-    writeFileSync(settingsPath(env), JSON.stringify(next), 'utf8')
-  } catch {
-    return null
-  }
-  return next
+  return writeJsonAtomic(settingsPath(env), next) ? next : null
 }
 
 export function htmlRepliesOn(env = process.env) {

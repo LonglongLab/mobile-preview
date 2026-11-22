@@ -112,7 +112,7 @@ mp-ratio .mp-ratio-track{height:6px;border-radius:999px;background:var(--mp-soft
 mp-ratio .mp-ratio-fill{height:100%;border-radius:999px;background:var(--mp-tone,var(--mp-accent))}
 mp-ratio .mp-ratio-note{font-size:12.5px;color:var(--mp-muted);margin:8px 0 0}
 mp-ratio:not([data-mp-kit-ready])::before{content:attr(label) " " attr(n) "/" attr(of);display:block;font-size:14px}
-mp-bar:not([data-mp-kit-ready])::after{content:" " attr(value) attr(unit);color:var(--mp-muted)}
+mp-bars:not([data-mp-kit-ready]) mp-bar::after,mp-bar:not([data-mp-kit-ready])::after{content:" " attr(value) attr(unit);color:var(--mp-muted)}
 
 mp-cases{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:10px}
 mp-cases>*{margin:0;padding:12px 14px;border-radius:12px;background:var(--mp-bg)}
@@ -270,19 +270,26 @@ export const KIT_JS = `
 
   function bars(root) {
     var list = kids(root, 'mp-bar')
-    var top = num(root.getAttribute('max'), 0)
-    list.forEach(function (b) { top = Math.max(top, num(b.getAttribute('max'), 0), num(b.getAttribute('value'), 0)) })
+    var shared = num(root.getAttribute('max'), 0)
+    list.forEach(function (b) {
+      if (!(num(b.getAttribute('max'), 0) > 0)) {
+        shared = Math.max(shared, num(b.getAttribute('value'), 0))
+      }
+    })
     list.forEach(function (b) {
       var v = num(b.getAttribute('value'), 0)
+      var ownMax = num(b.getAttribute('max'), 0)
+      var denom = ownMax > 0 ? ownMax : shared
       var label = make('span', 'mp-bar-label', b.textContent.replace(/\\s+/g, ' ').trim())
       var track = make('span', 'mp-bar-track')
       var fill = make('span', 'mp-bar-fill')
-      fill.style.width = (top > 0 ? Math.max(0, Math.min(100, v / top * 100)) : 0) + '%'
+      fill.style.width = (denom > 0 ? Math.max(0, Math.min(100, v / denom * 100)) : 0) + '%'
       track.appendChild(fill)
       var value = make('span', 'mp-bar-value', (b.getAttribute('value') || '0') + (b.getAttribute('unit') || ''))
       b.textContent = ''
       b.setAttribute('role', 'img')
       b.setAttribute('aria-label', label.textContent + ' ' + value.textContent)
+      b.setAttribute('data-mp-kit-ready', '1')
       b.appendChild(label)
       b.appendChild(track)
       b.appendChild(value)

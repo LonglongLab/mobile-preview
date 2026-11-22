@@ -68,17 +68,12 @@ also stops stale and unreadable slots.
 
 | Subcommand | Flag | Default | Meaning |
 |---|---|---|---|
-| `remote on` | `--session <id>` | current `CODEX_SESSION_ID` | Remember that the user confirmed they are on a phone or another remote device |
-| `remote off` | `--session <id>` | current `CODEX_SESSION_ID` | Remember that the user confirmed they are at this computer |
-| `remote status` | `--session <id>` | current `CODEX_SESSION_ID` | Show the manual choice for this session |
+| `remote on` | `--session <id>` | global mode | Switch to remote mode globally (or override one session with `--session`) |
+| `remote off` | `--session <id>` | global mode | Switch to local mode globally (or override one session with `--session`) |
+| `remote status` | `--session <id>` | global mode | Show the current global device mode (and optional session override) |
+| `remote reset` | `--session <id>` | global mode | Clear the saved global device mode (or a `--session` override) |
 
-When a substantial decision needs a device choice, the plugin asks for the exact
-reply `远端` or `本机` and its `UserPromptSubmit` hook records it. If that hook
-did not run, the AI can run `mp remote on/off` after the answer. Only when the
-session is confirmed remote must a local page offered to the user also get a
-link that works from another device. The confirmation is asked at most twice
-per session. User messages refresh the choice; it
-expires after 30 days of inactivity.
+When a substantial decision or HTML reply needs a device choice and the mode is still unknown, the plugin asks for the exact reply `远端` or `本机` and saves it to the global dynamic state (`device-mode.json`), so subsequent sessions reuse it without asking again. If that hook did not run, the AI can run `mp remote on/off` after the answer. Active Happy/bridge remote turns and Claude desktop local/remote turns also update the global mode dynamically. Only when the session is confirmed remote must a local page offered to the user also get a link that works from another device.
 
 ## mp html
 

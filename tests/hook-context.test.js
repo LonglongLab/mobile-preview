@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { HTML_CONTEXT, REMOTE_CONTEXT, sessionContext } from '../plugins/mobile-preview/hooks/session-start.mjs'
-import { readMark, writeMark, writeSettings, confirmReason, claimPresentationTurn, sessionsDir } from '../plugins/mobile-preview/hooks/session-mark.mjs'
+import { HTML_CONTEXT, HTML_LOCAL_CONTEXT, REMOTE_CONTEXT, sessionContext } from '../plugins/mobile-preview/hooks/session-start.mjs'
+import { readMark, writeDeviceMode, writeMark, writeSettings, confirmReason, claimPresentationTurn, sessionsDir } from '../plugins/mobile-preview/hooks/session-mark.mjs'
 import { SCOPE, decisionReason, PREVIEW_REASON, reportReason } from '../plugins/mobile-preview/hooks/prompt-policy.mjs'
 
 const HOOKS = fileURLToPath(new URL('../plugins/mobile-preview/hooks/', import.meta.url))
@@ -34,12 +34,14 @@ function run(file, payload, extra) {
 
 test('static context and correction text stay small and within project scope', () => {
   assert.ok(REMOTE_CONTEXT.length + HTML_CONTEXT.length <= 2000)
-  for (const hint of [REMOTE_CONTEXT, HTML_CONTEXT, decisionReason(), decisionReason(true),
+  for (const hint of [REMOTE_CONTEXT, HTML_CONTEXT, HTML_LOCAL_CONTEXT, decisionReason(), decisionReason(true),
     PREVIEW_REASON, reportReason(), reportReason(true), confirmReason('s1', 'Large decision.')]) {
     assert.ok(hint.includes(SCOPE))
     assert.ok(hint.length < 1200)
     assert.doesNotMatch(hint, /baoyu-design/)
   }
+  assert.doesNotMatch(HTML_LOCAL_CONTEXT, /远端还是本机/)
+  assert.match(HTML_LOCAL_CONTEXT, /Confirmed local mode/)
   for (const hint of [decisionReason(), PREVIEW_REASON, reportReason(), reportReason(true)]) {
     assert.ok(hint.length <= 650)
   }
@@ -86,9 +88,23 @@ test('session hints refresh for changed cwd, text version and settings, includin
   assert.equal(sessionContext({ ...payload, cwd: '/b' }, local, e), HTML_CONTEXT)
   writeMark('changes', { contextDigest: 'old-version' }, e)
   assert.equal(sessionContext(payload, local, e), HTML_CONTEXT)
+  writeDeviceMode('local', {}, e)
+  assert.equal(sessionContext(payload, local, e), HTML_LOCAL_CONTEXT)
+  writeDeviceMode('remote', {}, e)
+  assert.equal(sessionContext(payload, local, e), `${REMOTE_CONTEXT}\n\n${HTML_CONTEXT}`)
+  writeDeviceMode('local', {}, e)
   writeSettings({ htmlReplies: false }, e)
   assert.match(sessionContext(payload, local, e), /HTML replies are off/)
   assert.equal(sessionContext(payload, local, e), '')
+})
+
+test('subagent sessions with agent_id stay quiet in SessionStart and Stop', () => {
+  const e = env()
+  writeSettings({ htmlReplies: true }, e)
+  writeDeviceMode('remote', {}, e)
+  assert.equal(run('session-start.mjs', { session_id: 'sub-ss', agent_id: 'a-1', source: 'startup' }, e), null)
+  assert.equal(run('stop.mjs', { session_id: 'sub-ss', agent_id: 'a-1', last_assistant_message: report }, e), null)
+  assert.equal(readMark('sub-ss', e), null)
 })
 
 test('manual remote choice gets compact hints and switching local cancels old guidance', () => {

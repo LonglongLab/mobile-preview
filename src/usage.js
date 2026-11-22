@@ -74,19 +74,24 @@ export const COMMANDS = {
     },
   },
   'remote on': {
-    summary: 'Remember that this Codex or Antigravity session needs remote-friendly interaction links',
+    summary: 'Switch to remote mode globally (or for one session with --session)',
     args: '', maxPositionals: 0,
-    flags: { session: { value: '<id>', help: 'Session ID (default: CODEX_SESSION_ID or ANTIGRAVITY_CONVERSATION_ID)' } },
+    flags: { session: { value: '<id>', help: 'Only override this session ID instead of the global device mode' } },
   },
   'remote off': {
-    summary: 'Remember that this Codex or Antigravity session is being used locally',
+    summary: 'Switch to local mode globally (or for one session with --session)',
     args: '', maxPositionals: 0,
-    flags: { session: { value: '<id>', help: 'Session ID (default: CODEX_SESSION_ID or ANTIGRAVITY_CONVERSATION_ID)' } },
+    flags: { session: { value: '<id>', help: 'Only override this session ID instead of the global device mode' } },
   },
   'remote status': {
-    summary: 'Show the manual remote choice for this Codex or Antigravity session',
+    summary: 'Show the current global device mode (and any session override)',
     args: '', maxPositionals: 0,
-    flags: { session: { value: '<id>', help: 'Session ID (default: CODEX_SESSION_ID or ANTIGRAVITY_CONVERSATION_ID)' } },
+    flags: { session: { value: '<id>', help: 'Inspect an explicit session override' } },
+  },
+  'remote reset': {
+    summary: 'Clear the saved global device mode (or a session override with --session)',
+    args: '', maxPositionals: 0,
+    flags: { session: { value: '<id>', help: 'Only clear this session override' } },
   },
   'html on': {
     summary: 'Write long, structured replies as an HTML page instead of a wall of chat text (all sessions)',
@@ -244,7 +249,7 @@ export const COMMANDS = {
 // What `mp <group> --help` says the group is for. A group with no entry here
 // is not a group: main() uses this to decide whether a first word is one.
 export const GROUPS = {
-  remote: 'remember a user-confirmed remote or local choice for this Codex or Antigravity session',
+  remote: 'remember or reset the global dynamic device mode (local/remote) across sessions',
   html: 'whether long, structured replies are written as an HTML page, and building one',
   secret: 'credentials the phone fills in; the AI may use them but never read them',
   interaction: 'a decision the user makes on a page; the answer comes back as JSON',

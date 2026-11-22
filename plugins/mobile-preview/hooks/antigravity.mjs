@@ -11,8 +11,8 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
 import {
-  claimPresentationTurn, hasOpenInteraction, htmlRepliesOn, pruneMarks, readMark, recordConfirmAsk,
-  remoteStatus, writeMark,
+  claimPresentationTurn, hasOpenInteraction, htmlRepliesOn, isSubagentPayload, pruneMarks, readMark,
+  recordConfirmAsk, remoteStatus, syncTurnDeviceMode, writeMark,
 } from './session-mark.mjs'
 import { detectRemoteSession, sessionContext } from './session-start.mjs'
 import { rememberConfirmation } from './manual-confirm.mjs'
@@ -218,11 +218,14 @@ export function translateToolCall(toolCall, cwd, sessionId) {
   }
 }
 
-export function handleSessionStart(payload, env = process.env) {
+export function handleSessionStart(payload, env = process.env, detectOptions = {}) {
+  if (isSubagentPayload(payload)) return {}
   const conversationId = payload?.conversationId
-  // Skip the Windows process-tree scan: Antigravity sessions only inherit
-  // explicit Happy environment markers when started remotely through Happy.
-  const detected = detectRemoteSession({ ...env, CLAUDECODE: '1' })
+  // Desktop Antigravity sessions never run inside Happy, so skip the Windows
+  // process-tree scan there. CLI runs (`agy --print`) can be driven by Happy.
+  const isCli = payload?.trajectorySource === 'CORTEX_TRAJECTORY_SOURCE_CLI'
+    || /[\\/]antigravity-cli[\\/]/i.test(String(payload?.transcriptPath ?? ''))
+  const detected = detectRemoteSession(isCli ? env : { ...env, CLAUDECODE: '1' }, detectOptions)
   if (conversationId) pruneMarks(env)
   const context = sessionContext(
     { session_id: conversationId, cwd: payload?.cwd, source: 'startup' },
@@ -232,12 +235,13 @@ export function handleSessionStart(payload, env = process.env) {
   if (!context) return {}
 
   const mark = conversationId ? readMark(conversationId, env) : null
-  const isRemote = Boolean(detected.remote) || mark?.manualRemote === true
+  const isRemote = remoteStatus(mark, env).remote
   const fullContext = `${context}\n\n${antigravityDeliveryNote(payload?.artifactDirectoryPath, { remote: isRemote })}`
   return { injectSteps: [{ systemMessage: { systemMessage: fullContext } }] }
 }
 
 export function handlePreInvocation(payload, env = process.env) {
+  if (isSubagentPayload(payload)) return {}
   const conversationId = payload?.conversationId
   const userText = extractUserText(payload?.lastUserInput)
   const { turnId: transcriptTurnId } = readTurnInfo(payload, { needMessage: false })
@@ -247,18 +251,31 @@ export function handlePreInvocation(payload, env = process.env) {
   if (!turnId || mark?.presentationTurn === turnId) return {}
 
   const saved = conversationId
-    ? rememberConfirmation({ session_id: conversationId, prompt: userText }, env)
+    ? rememberConfirmation({
+      session_id: conversationId,
+      prompt: userText,
+      hookEventName: payload?.hookEventName,
+    }, env)
     : null
   if (conversationId) {
     writeMark(conversationId, { presentationTurn: turnId }, env)
   }
-  if (!saved) return {}
+  if (!saved) {
+    const updated = conversationId ? readMark(conversationId, env) : mark
+    syncTurnDeviceMode(conversationId, updated, { checkDesktop: false, host: 'antigravity', env })
+    return {}
+  }
 
   const mode = saved.manualRemote ? 'remote' : 'local'
+  const base = artifactBase(payload?.artifactDirectoryPath)
+  const mp = mpCmd()
+  const guidance = saved.manualRemote
+    ? `use \`${mp} start --serve <built.html>\` for HTML reports and \`${mp} interaction ask\` for substantial decisions.`
+    : `keep temp \`.src.html\` in \`${base}/scratch/\`, write local HTML reports to \`${base}/<name>.html\` via \`write_file\` (\`ArtifactMetadata\` \`UserFacing: true\`), use \`${mp} interaction ask --local\` for substantial decisions, and keep simple questions in chat.`
   return {
     injectSteps: [{
       systemMessage: {
-        systemMessage: `User confirmed ${mode} mode. Continue the current task; use mp interaction for a substantial remote decision, normal chat when local.`,
+        systemMessage: `User confirmed ${mode} mode globally (remembered for future sessions). Continue the current task; ${guidance}`,
       },
     }],
   }
@@ -279,7 +296,10 @@ export function handlePreToolUse(payload, env = process.env) {
     return verdict?.deny ? { decision: 'deny', reason: verdict.deny } : PRE_TOOL_PASS
   }
 
-  const mark = conversationId ? readMark(conversationId, env) : null
+  if (isSubagentPayload(payload)) return PRE_TOOL_PASS
+
+  const initialMark = conversationId ? readMark(conversationId, env) : null
+  const mark = syncTurnDeviceMode(conversationId, initialMark, { checkDesktop: false, host: 'antigravity', env })
   const verdict = askDecide(translated.payload, remoteStatus(mark, env))
   if (!verdict) return PRE_TOOL_PASS
 
@@ -303,6 +323,7 @@ export function handlePreToolUse(payload, env = process.env) {
 }
 
 export function handleStop(payload, env = process.env) {
+  if (isSubagentPayload(payload)) return { decision: '' }
   if (payload?.continuationActive === true) return { decision: '' }
   if (payload?.fullyIdle === false) return { decision: '' }
   if (payload?.terminationReason && payload.terminationReason !== 'NO_TOOL_CALL') {
@@ -319,7 +340,8 @@ export function handleStop(payload, env = process.env) {
   if (hasEntries && !hasUserInput) return { decision: '' }
   if (!lastAssistantMessage) return { decision: '' }
 
-  const mark = conversationId ? readMark(conversationId, env) : null
+  const initialMark = conversationId ? readMark(conversationId, env) : null
+  const mark = syncTurnDeviceMode(conversationId, initialMark, { checkDesktop: false, host: 'antigravity', env })
   const status = remoteStatus(mark, env)
   const verdict = stopDecide({
     session_id: conversationId,

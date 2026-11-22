@@ -67,14 +67,13 @@ source_anchors:
 
 | 子命令 | 参数 | 默认 | 说明 |
 |---|---|---|---|
-| `remote on` | `--session <id>` | 当前 `CODEX_SESSION_ID` | 用户确认从手机等远端操作后，记住当前会话应使用远端交互 |
-| `remote off` | `--session <id>` | 当前 `CODEX_SESSION_ID` | 用户确认在本机操作后，记住当前会话的选择 |
-| `remote status` | `--session <id>` | 当前 `CODEX_SESSION_ID` | 查看当前会话是否已有手动选择 |
+| `remote on` | `--session <id>` | 全局动态状态 | 切换为远端模式（全局跨会话生效；传 `--session` 仅覆盖指定会话） |
+| `remote off` | `--session <id>` | 全局动态状态 | 切换为本机模式（全局跨会话生效；传 `--session` 仅覆盖指定会话） |
+| `remote status` | `--session <id>` | 全局动态状态 | 查看当前全局设备状态（以及可选的会话级覆盖） |
+| `remote reset` | `--session <id>` | 全局动态状态 | 清除已保存的全局设备状态（或清除指定会话覆盖），恢复自动检测/首次确认 |
 
 插件遇到大问题而不知道设备时，会先请用户只回答「远端」或「本机」；
-`UserPromptSubmit` hook 记录这个明确回答。hook 未运行时，AI 可在得到用户回答后
-执行 `mp remote on/off`。只有确认远端时，交给用户打开的本地页面才必须附可从其他设备打开的链接；
-设备未知或本机时不要求。确认问题每个会话最多问两次。手动选择随用户消息续期，连续 30 天不用后失效。
+`UserPromptSubmit`（或 Antigravity `PreInvocation`）记录这个明确回答并写入全局状态（`%LOCALAPPDATA%\mobile-preview\device-mode.json`），后续新会话直接沿用。hook 未运行时，AI 可在得到用户回答后执行 `mp remote on/off`。只有确认远端时，交给用户打开的本地页面才必须附可从其他设备打开的链接；设备未知或本机时不要求。Happy 远端与 Claude 桌面端也会随活跃消息动态联动全局状态。
 
 ## mp html
 

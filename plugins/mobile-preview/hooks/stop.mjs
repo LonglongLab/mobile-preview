@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
 import {
-  claimPresentationTurn, confirmReason, hasOpenInteraction, htmlRepliesOn, readMark, recordConfirmAsk, remoteStatus, stateDir, writeMark,
+  claimPresentationTurn, confirmReason, hasOpenInteraction, htmlRepliesOn, isSubagentPayload,
+  readMark, recordConfirmAsk, remoteStatus, stateDir, syncTurnDeviceMode, writeMark,
 } from './session-mark.mjs'
 import { weigh } from './cjk.mjs'
 import { decisionReason, PREVIEW_REASON, reportReason } from './prompt-policy.mjs'
@@ -195,9 +196,10 @@ export function decide(payload, {
 
 async function main() {
   const payload = await readPayload()
-  if (!payload) return
+  if (!payload || isSubagentPayload(payload)) return
 
-  const mark = readMark(payload?.session_id)
+  const initialMark = readMark(payload?.session_id)
+  const mark = syncTurnDeviceMode(payload?.session_id, initialMark, { checkDesktop: true })
   const verdict = decide(payload, {
     ...remoteStatus(mark),
     blocks: Number(mark?.blocks ?? 0),

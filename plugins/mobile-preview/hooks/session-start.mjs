@@ -22,7 +22,10 @@ import { createHash } from 'node:crypto'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
-import { htmlRepliesOn, pruneMarks, readMark, writeMark } from './session-mark.mjs'
+import {
+  claudeLocalUnbridged, envSaysHardRemote, htmlRepliesOn, isSubagentPayload,
+  pruneMarks, readDeviceMode, readMark, writeMark,
+} from './session-mark.mjs'
 import { PAGE_STYLE, SCOPE } from './prompt-policy.mjs'
 
 // Happy runs Claude Code out of its own npm package, so the SDK binary path is
@@ -34,12 +37,6 @@ import { PAGE_STYLE, SCOPE } from './prompt-policy.mjs'
 const HAPPY_PACKAGE = /[\\/]node_modules[\\/](@[^\\/]+[\\/])?happy(-[a-z]+)?[\\/]/i
 const HAPPY_LAUNCHER = /(^|[\\/"])happy(-cli)?(\.cmd|\.exe|\.ps1)?(\s|"|$)/i
 const ANCESTOR_DEPTH = 12
-
-function envSaysHappy(env) {
-  if (HAPPY_PACKAGE.test(env.CLAUDE_CODE_EXECPATH || '')) return true
-  if (Object.keys(env).some((name) => name.startsWith('HAPPY_'))) return true
-  return env.CLAUDE_CODE_ENTRYPOINT === 'remote_mobile'
-}
 
 // Codex leaves no such trace. Happy drives it as `codex app-server`, spawned
 // with a plain inherited environment — nothing in it says "happy", and the one
@@ -108,7 +105,7 @@ export function hasHappyAncestor(commandLines) {
 }
 
 export function detectRemoteSession(env = process.env, options = {}) {
-  if (envSaysHappy(env)) return { remote: true, via: 'env' }
+  if (envSaysHardRemote(env)) return { remote: true, via: 'env' }
 
   // Claude Code always exports its own executable path, so for that host the
   // check above is conclusive and no local session should pay for a scan.
@@ -141,28 +138,49 @@ Reply with one line of conclusion and the link. Short answers, code and logs sta
 Substantial user decisions use \`mp interaction ask\` (\`--local\` at this computer); load the skill only when needed.
 </mobile-preview-html>`
 
+export const HTML_LOCAL_CONTEXT = `<mobile-preview-html>
+HTML replies are on (\`mp html on\`). ${SCOPE}
+Confirmed local mode: deliver local HTML directly without asking local/remote; only switch via \`mp remote on\` if the user explicitly asks for remote/phone delivery.
+Use a temp page when comparing or following changes takes effort. Keep simple answers in chat. ${PAGE_STYLE}
+Use the host HTML viewer or an absolute file link. Reply with one line of conclusion and the link. Short answers, code and logs stay in chat.
+Substantial user decisions use \`mp interaction ask --local\`; load the skill only when needed.
+</mobile-preview-html>`
+
 // Resume normally retains the injected context. Compaction/clear/fork may
 // discard it, so restore the short rules then. Hash only our static text and
 // cwd, never user messages. A missing/unwritable mark merely loses deduplication.
 //
-// Only session-wide signals count here: Happy detection and the user's manual
-// choice. The desktop app's steeredByRemoteClient flips per message and lags
-// it by seconds, so it is read late in a turn (Stop, question tools), never
-// here — otherwise one phone message would label the whole session remote.
+// Only session-wide/global signals count here: Happy/cloud/bridge detection,
+// explicit overrides, global device mode, or unbridged local CLI. Never write
+// global device mode here (an idle daemon or background session must not flip it),
+// and never read steeredByRemoteClient here (lags by seconds per message).
 export function sessionContext(payload, detected, env = process.env) {
   const previous = readMark(payload?.session_id, env)
-  const mode = { remote: Boolean(detected.remote) || previous?.manualRemote === true }
+  const globalMode = readDeviceMode(env)
+  const sessionAt = Number(previous?.manualRemoteAt ?? previous?.at ?? 0)
+  const globalAt = Number(globalMode?.at ?? 0)
+  const sessionManual = typeof previous?.manualRemote === 'boolean' && (!globalMode || sessionAt >= globalAt)
+    ? previous.manualRemote
+    : null
+  const isRemote = Boolean(detected.remote)
+    || (sessionManual !== null ? sessionManual : globalMode?.mode === 'remote')
+  const isLocal = !isRemote
+    && (sessionManual === false || globalMode?.mode === 'local' || (!globalMode && claudeLocalUnbridged(env)))
   const html = htmlRepliesOn(env)
-  let context = [mode.remote && REMOTE_CONTEXT, html && HTML_CONTEXT].filter(Boolean).join('\n\n')
-  const contextDigest = createHash('sha256').update(JSON.stringify([payload?.cwd ?? '', context])).digest('hex')
+  const htmlBlock = html ? (isLocal ? HTML_LOCAL_CONTEXT : HTML_CONTEXT) : null
+  let context = [isRemote && REMOTE_CONTEXT, htmlBlock].filter(Boolean).join('\n\n')
+  const modeLabel = isRemote ? 'remote' : isLocal ? 'local' : 'unknown'
+  const contextDigest = createHash('sha256')
+    .update(JSON.stringify([payload?.cwd ?? '', modeLabel, context]))
+    .digest('hex')
   const restore = ['compact', 'clear', 'fork'].includes(payload?.source)
   const changes = [
-    previous?.contextRemote === true && !mode.remote && 'Remote mode is no longer confirmed; prefer host-native/local delivery.',
+    previous?.contextRemote === true && !isRemote && 'Remote mode is no longer confirmed; prefer host-native/local delivery.',
     previous?.contextHtml === true && !html && 'HTML replies are off; follow the current requested format.',
   ].filter(Boolean)
   if (changes.length) context = [context, ...changes].filter(Boolean).join('\n')
   writeMark(payload?.session_id, {
-    remote: detected.remote, via: detected.via, contextDigest, contextRemote: mode.remote, contextHtml: html,
+    remote: detected.remote, via: detected.via, contextDigest, contextRemote: isRemote, contextHtml: html,
     // Resuming must not replenish the session's correction budget.
     ...(payload?.source === 'clear' ? {
       blocks: 0, confirmAsks: 0, awaitingManualRemote: false, presentationTurn: null, lastPresentationTurn: null,
@@ -180,6 +198,7 @@ export function sessionContext(payload, detected, env = process.env) {
 // out again: one of them runs on every single turn.
 async function main() {
   const payload = await readPayload()
+  if (isSubagentPayload(payload)) return
   const detected = detectRemoteSession()
   if (payload?.session_id) pruneMarks()
   const context = sessionContext(payload, detected)

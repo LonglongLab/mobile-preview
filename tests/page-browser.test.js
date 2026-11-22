@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { inlineKit } from '../src/page-kit.js'
 import { VIEWPORTS, checkInBrowser } from '../src/page-browser.js'
 import { FIG, FORM, SVG, browserMissing, dataUri, page, png, workspace } from './page-helpers.js'
+import { findBrowserExecutable } from '../src/browser.js'
 
 const ws = workspace('rules')
 after(ws.cleanup)
@@ -207,5 +208,60 @@ test('visible data and section budget are checked independently of subject type'
   for (const sections of budgetsOf(structured)) {
     assert.equal(sections.length, 3)
     assert.deepEqual(sections.map((s) => [s.heading, s.used]), [[null, 2], ['决定', 4], [null, 4]])
+  }
+})
+
+test('mp-bars respects per-bar max, shared scale, and avoids duplicate ::after fallback text', async (t) => {
+  if (missing) return t.skip(missing)
+  const { chromium } = await import('playwright')
+  const executablePath = findBrowserExecutable()
+  const browser = await chromium.launch(executablePath ? { executablePath } : {})
+  try {
+    const html = inlineKit(page(`${H1}
+      <figure id="per-bar">
+        <figcaption>各自有独立分母</figcaption>
+        <mp-bars>
+          <mp-bar value="34" max="34" unit="/34">单元测试</mp-bar>
+          <mp-bar value="20" max="20" unit="/20">核心格式</mp-bar>
+          <mp-bar value="6" max="6" unit="/6">遗留契约</mp-bar>
+          <mp-bar value="3" max="6" unit="/6">部分通过</mp-bar>
+        </mp-bars>
+      </figure>
+      <figure id="shared">
+        <figcaption>同尺度比较</figcaption>
+        <mp-bars>
+          <mp-bar value="34" unit="ms">慢</mp-bar>
+          <mp-bar value="17" unit="ms">快</mp-bar>
+        </mp-bars>
+      </figure>
+      <figure id="container-max">
+        <figcaption>容器统一上限</figcaption>
+        <mp-bars max="100">
+          <mp-bar value="25" unit="%">占比</mp-bar>
+        </mp-bars>
+      </figure>`))
+    const p = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+    await p.setContent(html, { waitUntil: 'load' })
+    const result = await p.evaluate(() => {
+      const readBars = (figId) => [...document.querySelectorAll(`#${figId} mp-bar`)].map((bar) => ({
+        width: bar.querySelector('.mp-bar-fill')?.style.width || '',
+        ready: bar.getAttribute('data-mp-kit-ready'),
+        afterContent: getComputedStyle(bar, '::after').content,
+      }))
+      return {
+        perBar: readBars('per-bar'),
+        shared: readBars('shared'),
+        containerMax: readBars('container-max'),
+      }
+    })
+    assert.deepEqual(result.perBar.map((b) => b.width), ['100%', '100%', '100%', '50%'])
+    assert.deepEqual(result.shared.map((b) => b.width), ['100%', '50%'])
+    assert.deepEqual(result.containerMax.map((b) => b.width), ['25%'])
+    for (const bar of [...result.perBar, ...result.shared, ...result.containerMax]) {
+      assert.equal(bar.ready, '1')
+      assert.equal(bar.afterContent, 'none')
+    }
+  } finally {
+    await browser.close()
   }
 })

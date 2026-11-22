@@ -19,7 +19,7 @@ import { buildPageFile } from './page-build.js'
 import { createSecretCommands } from './secret-cli.js'
 import { createInteractionCommands } from './interaction-cli.js'
 import {
-  htmlRepliesOn, readMark, writeMark, writeSettings,
+  clearDeviceMode, htmlRepliesOn, readDeviceMode, readMark, writeDeviceMode, writeMark, writeSettings,
 } from '../plugins/mobile-preview/hooks/session-mark.mjs'
 
 // Covers daemon process startup, the proxy's listen() before it even calls
@@ -892,24 +892,67 @@ function cmdRemote(args, command) {
   const parsed = parseArgs(args, `remote ${command}`)
   if (parsed.help) return console.log(renderCommandHelp(`remote ${command}`))
 
-  const sessionId = parsed.session
-    || process.env.CODEX_SESSION_ID
+  const isSafeId = (id) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) && !id.includes('..')
+  const envSessionId = process.env.CODEX_SESSION_ID
     || process.env.CODEX_THREAD_ID
     || process.env.ANTIGRAVITY_CONVERSATION_ID
-  if (!sessionId) fail('No session ID. Run this inside a Codex or Antigravity session, or pass --session <id>.')
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(sessionId) || sessionId.includes('..')) {
-    fail('Invalid session ID.')
-  }
+    || process.env.CLAUDE_CODE_SESSION_ID
 
-  if (command === 'status') {
-    const manual = readMark(sessionId)?.manualRemote
-    note(manual === true ? 'remote confirmed' : manual === false ? 'local confirmed' : 'not confirmed')
+  if (parsed.session !== undefined) {
+    if (!parsed.session || !isSafeId(parsed.session)) fail('Invalid session ID.')
+    if (command === 'status') {
+      const manual = readMark(parsed.session)?.manualRemote
+      const globalMode = readDeviceMode()
+      const globalNote = globalMode ? ` (global: ${globalMode.mode})` : ''
+      note(manual === true ? `remote confirmed (session)${globalNote}`
+        : manual === false ? `local confirmed (session)${globalNote}`
+          : globalMode ? `not overridden for session (global: ${globalMode.mode})` : 'not confirmed')
+      return
+    }
+    if (command === 'reset') {
+      if (!writeMark(parsed.session, { manualRemote: undefined, manualRemoteAt: undefined, awaitingManualRemote: false })) {
+        fail('Could not reset this session choice.')
+      }
+      note('session override cleared (falling back to global / auto-detect)')
+      return
+    }
+    const manualRemote = command === 'on'
+    if (!writeMark(parsed.session, { manualRemote, manualRemoteAt: Date.now(), awaitingManualRemote: false })) {
+      fail('Could not save this session choice.')
+    }
+    note(manualRemote ? 'remote confirmed for this session' : 'local confirmed for this session')
     return
   }
 
-  const manualRemote = command === 'on'
-  if (!writeMark(sessionId, { manualRemote, awaitingManualRemote: false })) fail('Could not save this session choice.')
-  note(manualRemote ? 'remote confirmed for this session' : 'local confirmed for this session')
+  const clearEnvOverride = () => {
+    if (envSessionId && isSafeId(envSessionId) && readMark(envSessionId)) {
+      writeMark(envSessionId, { manualRemote: undefined, manualRemoteAt: undefined, awaitingManualRemote: false })
+    }
+  }
+
+  if (command === 'status') {
+    const globalMode = readDeviceMode()
+    const sessionOverride = envSessionId && isSafeId(envSessionId) ? readMark(envSessionId)?.manualRemote : undefined
+    const overrideNote = typeof sessionOverride === 'boolean'
+      ? ` (session override: ${sessionOverride ? 'remote' : 'local'})`
+      : ''
+    note((globalMode?.mode === 'remote' ? 'remote confirmed (global)'
+      : globalMode?.mode === 'local' ? 'local confirmed (global)'
+        : 'not confirmed') + overrideNote)
+    return
+  }
+
+  if (command === 'reset') {
+    if (!clearDeviceMode()) fail('Could not clear global device mode.')
+    clearEnvOverride()
+    note('device mode cleared (auto-detect / ask when needed)')
+    return
+  }
+
+  const mode = command === 'on' ? 'remote' : 'local'
+  if (!writeDeviceMode(mode, { source: 'cli', host: 'cli' })) fail('Could not save device mode.')
+  clearEnvOverride()
+  note(mode === 'remote' ? 'remote confirmed globally (all sessions)' : 'local confirmed globally (all sessions)')
 }
 
 function cmdHtml(args, command) {
@@ -1022,6 +1065,7 @@ const groupCommands = {
     on: (args) => cmdRemote(args, 'on'),
     off: (args) => cmdRemote(args, 'off'),
     status: (args) => cmdRemote(args, 'status'),
+    reset: (args) => cmdRemote(args, 'reset'),
   },
   html: {
     on: (args) => cmdHtml(args, 'on'),

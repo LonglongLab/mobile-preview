@@ -63,14 +63,16 @@ Codex Remote and Antigravity do not expose a reliable per-message sender marker
 to these hooks. Only when HTML delivery is needed and this session has no known
 mode, ask the short device question above. A substantial decision alone does not
 require device setup; ordinary questions stay in chat. The `UserPromptSubmit`
-hook (or `PreInvocation` in Antigravity) records either exact reply for this
-session. If it did not run, use `mp remote on` for 远端 or `mp remote off` for
-本机 (on Windows PowerShell, `mp.cmd`; in Antigravity `ANTIGRAVITY_CONVERSATION_ID`
-supplies the session ID automatically). The choice is used by later decision hooks. If the user later says they switched devices,
-run `mp remote on/off` again for this same session. Do not infer the answer from `client_id`, a
-paired device, or whether the desktop app is in the foreground.
-The choice is refreshed when the user sends a message; it expires after 30 days
-of inactivity, so a much older resumed session asks again.
+hook (or `PreInvocation` in Antigravity) records either exact reply into the
+global dynamic device mode (`device-mode.json`), so future sessions reuse it
+without asking again. Active remote turns (Happy / Claude Cloud / `bridge`) and
+Claude Desktop local/remote turns also update the global state dynamically, while
+subagents are exempted from HTML delivery and device prompts (secret checks stay
+active). If the hook did not run, use `mp remote on` for 远端, `mp remote off`
+for 本机, `mp remote status` to inspect, or `mp remote reset` to clear (on
+Windows PowerShell, `mp.cmd`; add `--session <id>` only to override a single
+session). Do not infer the answer from `client_id`, a paired device, or whether
+the desktop app is in the foreground.
 
 If the notice never appears in a Codex session that clearly is remote, the
 likely cause is hook trust: Codex reviews new and modified hooks at startup and
@@ -297,10 +299,11 @@ help, not a toll gate on every question.
 
 This holds at the desk as much as on a phone. When the session is known to be
 at this computer (the desktop app says the latest message came from the desk,
-or the user answered 本机), add `--local`: the page is served on 127.0.0.1 only,
-no tunnel, and `ask` prints just that one link. Hand it over and open it in
-your browser pane if you have one. When you do not know where the user is,
-leave `--local` off — the tunnel link works on both.
+or global/session mode is `local`), add `--local`: the page is served on
+127.0.0.1 only, no tunnel, and `ask` prints just that one link. Hand it over
+and open it in your browser pane if you have one. When device origin is still
+unknown, do not open a public tunnel automatically; follow the global/session
+device mode and ask once if neither is known.
 
 ```powershell
 mp.cmd interaction ask --purpose "本周四件事的顺序" --html .\decide.html
@@ -419,7 +422,9 @@ its own border shape as well as colour.
 ```
 
 `<mp-cases>` lays out small multiples. `<mp-flow autoplay>` lights up its
-first case on load.
+first case on load. Put `max` on each `<mp-bar>` when bars have independent
+denominators (e.g. `20/20` and `6/6` both fill 100%), or on `<mp-bars>` / omit
+it when comparing bars on one shared scale.
 
 **Review the rendered page.** A passing build is the floor, not proof of
 understanding. Look at it at phone width and try its controls (a decision page on the

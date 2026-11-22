@@ -11,10 +11,11 @@ import {
   antigravityDeliveryNote,
   extractUserText,
   handleAntigravityHook,
+  handleSessionStart,
   readTurnInfo,
 } from '../plugins/mobile-preview/hooks/antigravity.mjs'
-import { HTML_CONTEXT, REMOTE_CONTEXT } from '../plugins/mobile-preview/hooks/session-start.mjs'
-import { readMark, writeMark, writeSettings } from '../plugins/mobile-preview/hooks/session-mark.mjs'
+import { HTML_CONTEXT, HTML_LOCAL_CONTEXT, REMOTE_CONTEXT } from '../plugins/mobile-preview/hooks/session-start.mjs'
+import { readDeviceMode, readMark, writeDeviceMode, writeMark, writeSettings } from '../plugins/mobile-preview/hooks/session-mark.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const PLUGIN_DIR = join(ROOT, 'plugins', 'mobile-preview')
@@ -144,7 +145,8 @@ test('PreInvocation 提取 USER_REQUEST 确认词并按 transcript USER_INPUT st
     invocationNum: 1,
   }, env)
   assert.match(first.injectSteps[0].systemMessage.systemMessage, /User confirmed local mode/)
-  assert.equal(readMark('agy-confirm', env).manualRemote, false)
+  assert.equal(readDeviceMode(env).mode, 'local')
+  assert.equal(readMark('agy-confirm', env).manualRemote, undefined)
   assert.equal(readMark('agy-confirm', env).awaitingManualRemote, false)
   assert.equal(readMark('agy-confirm', env).presentationTurn, 'user-step-2')
 
@@ -476,17 +478,30 @@ test('mp remote on/off/status 自动识别 ANTIGRAVITY_CONVERSATION_ID', () => {
     encoding: 'utf8',
   })
 
+  // 无参数默认切换全局，传入 --session 时只覆盖该会话。
   const on = runCli(['on'])
   assert.equal(on.status, 0, on.stderr)
-  assert.equal(readMark('agy-conv-99', env).manualRemote, true)
+  assert.equal(readDeviceMode(env).mode, 'remote')
 
   const status = runCli(['status'])
   assert.equal(status.status, 0, status.stderr)
-  assert.match(status.stdout, /remote confirmed/)
+  assert.match(status.stdout, /remote confirmed \(global\)/)
 
   const off = runCli(['off'])
   assert.equal(off.status, 0, off.stderr)
-  assert.equal(readMark('agy-conv-99', env).manualRemote, false)
+  assert.equal(readDeviceMode(env).mode, 'local')
+
+  const sessOn = runCli(['on', '--session', 'agy-conv-99'])
+  assert.equal(sessOn.status, 0, sessOn.stderr)
+  assert.equal(readMark('agy-conv-99', env).manualRemote, true)
+  assert.equal(readDeviceMode(env).mode, 'local')
+
+  // 不带 --session 再切全局，清掉旧的同会话覆盖。
+  assert.equal(runCli(['off']).status, 0)
+  assert.equal(readMark('agy-conv-99', env).manualRemote, undefined)
+
+  assert.equal(runCli(['reset']).status, 0)
+  assert.equal(readDeviceMode(env), null)
 })
 
 test('install-antigravity-plugin.mjs 安装独立插件包、清理旧 hooks 并可直接运行', () => {
@@ -606,7 +621,7 @@ test('Stop 置起 awaitingManualRemote 后，同轮后续或无输入的 PreInvo
   }, env), {})
   assert.equal(readMark('agy-await', env).awaitingManualRemote, true)
 
-  // 下一轮用户回复「本机」，正确写入 manualRemote: false。
+  // 下一轮用户回复「本机」，写入全局 device-mode.json 并清除同会话残留，新会话直接免问。
   const t2 = writeTranscript(logDir, [
     { step_index: 10, type: 'USER_INPUT', content: '<USER_REQUEST>\n出报告\n</USER_REQUEST>' },
     { step_index: 11, type: 'PLANNER_RESPONSE', content: report },
@@ -619,7 +634,123 @@ test('Stop 置起 awaitingManualRemote 后，同轮后续或无输入的 PreInvo
     lastUserInput: '<USER_REQUEST>\n本机\n</USER_REQUEST>',
     invocationNum: 1,
   }, env)
-  assert.match(confirm.injectSteps[0].systemMessage.systemMessage, /User confirmed local mode/)
-  assert.equal(readMark('agy-await', env).manualRemote, false)
+  assert.match(confirm.injectSteps[0].systemMessage.systemMessage, /User confirmed local mode globally/)
+  assert.equal(readDeviceMode(env).mode, 'local')
+  assert.equal(readMark('agy-await', env).manualRemote, undefined)
   assert.equal(readMark('agy-await', env).awaitingManualRemote, false)
+
+  const nextStart = runAgyHook({
+    hookEventName: 'SessionStart',
+    conversationId: 'agy-next-session',
+    artifactDirectoryPath: 'C:\\brain\\next',
+  }, env)
+  assert.ok(nextStart.injectSteps[0].systemMessage.systemMessage.includes(HTML_LOCAL_CONTEXT))
+})
+
+test('Antigravity 子代理（parentConversationId / SUBAGENT）豁免表现与设备确认拦截，密钥拦截照旧生效', () => {
+  const env = tempEnv()
+  const logDir = mkdtempSync(join(tmpdir(), 'mp-agy-sub-flag-'))
+  const report = '## 背景\n' + '完整对比说明。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
+  const transcriptPath = writeTranscript(logDir, [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nparent prompt\n</USER_REQUEST>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: report },
+  ])
+  writeSettings({ htmlReplies: true }, env)
+  writeDeviceMode('remote', {}, env)
+
+  for (const marker of [
+    { parentConversationId: 'root-conv' },
+    { trajectorySource: 'CORTEX_TRAJECTORY_SOURCE_SUBAGENT' },
+  ]) {
+    assert.deepEqual(runAgyHook({
+      hookEventName: 'SessionStart',
+      conversationId: 'agy-sub-1',
+      ...marker,
+    }, env), {})
+
+    assert.deepEqual(runAgyHook({
+      hookEventName: 'PreInvocation',
+      conversationId: 'agy-sub-1',
+      transcriptPath,
+      lastUserInput: '远端',
+      invocationNum: 1,
+      ...marker,
+    }, env), {})
+
+    assert.deepEqual(runAgyHook({
+      hookEventName: 'PreToolUse',
+      conversationId: 'agy-sub-1',
+      transcriptPath,
+      toolCall: {
+        id: 'ask1',
+        name: 'ask_question',
+        args: { questions: [{ question: '选哪个？', options: ['A', 'B', 'C'].map((x) => x.repeat(170)) }] },
+      },
+      ...marker,
+    }, env), { decision: 'ask' })
+
+    assert.deepEqual(runAgyHook({
+      hookEventName: 'Stop',
+      conversationId: 'agy-sub-1',
+      transcriptPath,
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+      continuationActive: false,
+      ...marker,
+    }, env), { decision: '' })
+
+    const sec = runAgyHook({
+      hookEventName: 'PreToolUse',
+      conversationId: 'agy-sub-1',
+      toolCall: { id: 'sec1', name: 'run_command', args: { CommandLine: 'mp secret run -- node -e 1' } },
+      ...marker,
+    }, env)
+    assert.equal(sec.decision, 'deny')
+  }
+})
+
+test('happy agy CLI 模式启用进程树扫描并在真实 PreInvocation 回合自动将全局翻为 remote', () => {
+  const env = tempEnv()
+  writeDeviceMode('local', {}, env)
+
+  const fakeHappyTree = () => [
+    'node "antigravity.mjs"',
+    'agy.exe --print',
+    'node C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\happy\\dist\\index.mjs',
+  ].join('\r\n')
+
+  // 桌面端不会扫进程树，即使存在 fake tree 也不会误标远端。
+  const deskStart = handleSessionStart({
+    hookEventName: 'SessionStart',
+    conversationId: 'agy-desk',
+    trajectorySource: 'CORTEX_TRAJECTORY_SOURCE_IDE',
+  }, env, { platform: 'win32', run: fakeHappyTree })
+  assert.deepEqual(deskStart, {})
+  assert.equal(readMark('agy-desk', env).remote, false)
+
+  // CLI 模式下扫进程树命中 happy -> SessionStart 注入 REMOTE_CONTEXT，但自身不修改全局 device-mode.json。
+  const cliStart = handleSessionStart({
+    hookEventName: 'SessionStart',
+    conversationId: 'agy-happy-cli',
+    trajectorySource: 'CORTEX_TRAJECTORY_SOURCE_CLI',
+    artifactDirectoryPath: 'C:\\brain\\cli',
+  }, env, { platform: 'win32', run: fakeHappyTree })
+  assert.ok(cliStart.injectSteps[0].systemMessage.systemMessage.includes(REMOTE_CONTEXT))
+  assert.equal(readMark('agy-happy-cli', env).remote, true)
+  assert.equal(readDeviceMode(env).mode, 'local')
+
+  // 一旦该 happy agy 会话进入真实用户提问回合（PreInvocation），自动将全局翻为 remote。
+  const logDir = mkdtempSync(join(tmpdir(), 'mp-agy-happy-turn-'))
+  const t = writeTranscript(logDir, [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n看预览\n</USER_REQUEST>' },
+  ])
+  runAgyHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'agy-happy-cli',
+    trajectorySource: 'CORTEX_TRAJECTORY_SOURCE_CLI',
+    transcriptPath: t,
+    lastUserInput: '看预览',
+    invocationNum: 1,
+  }, env)
+  assert.equal(readDeviceMode(env).mode, 'remote')
 })

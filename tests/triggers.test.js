@@ -7,14 +7,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { HTML_CONTEXT, REMOTE_CONTEXT } from '../plugins/mobile-preview/hooks/session-start.mjs'
+import { HTML_CONTEXT, HTML_LOCAL_CONTEXT, REMOTE_CONTEXT } from '../plugins/mobile-preview/hooks/session-start.mjs'
 import { decide as askDecide, shapeOf } from '../plugins/mobile-preview/hooks/ask-question.mjs'
 import {
   decide as stopDecide, handsOverLocalAddress, looksLikeAComplexReply, looksLikeAnUnansweredDecision,
 } from '../plugins/mobile-preview/hooks/stop.mjs'
 import {
-  desktopSessionFile, hasOpenInteraction, htmlRepliesOn, isRemoteNow, pruneMarks, readMark, remoteStatus,
-  sessionsDir, steeredFromPhone, writeMark, writeSettings,
+  clearDeviceMode, claudeLocalUnbridged, desktopSessionFile, envSaysHardRemote, hasOpenInteraction,
+  htmlRepliesOn, isRemoteNow, pruneMarks, readDeviceMode, readMark, remoteStatus,
+  sessionsDir, steeredFromPhone, writeDeviceMode, writeMark, writeSettings,
 } from '../plugins/mobile-preview/hooks/session-mark.mjs'
 import { readPayload } from '../plugins/mobile-preview/hooks/hook-io.mjs'
 import { confirmedRemoteAnswer } from '../plugins/mobile-preview/hooks/manual-confirm.mjs'
@@ -132,33 +133,54 @@ test('手动确认的远端或本机选择按会话保存，Happy 和 Claude 手
   assert.deepEqual(remoteStatus({ remote: true, manualRemote: false }, env), { remote: true, confirmed: true, local: false })
 })
 
-test('mp remote on/off 只改当前 Codex 会话的手动选择，且缺少会话 ID 时拒绝写入', () => {
+test('mp remote on/off/status/reset 默认操作全局动态状态，并支持 --session 单会话覆盖与清零', () => {
   const env = tempEnv()
   const cli = join(ROOT, 'src', 'bin.js')
-  const run = (args, sessionId = 'codex-manual') => spawnSync(process.execPath, [cli, 'remote', ...args], {
+  const run = (args, sessionId = '') => spawnSync(process.execPath, [cli, 'remote', ...args], {
     env: {
       ...process.env,
       ...env,
       CODEX_SESSION_ID: sessionId,
       CODEX_THREAD_ID: sessionId,
       ANTIGRAVITY_CONVERSATION_ID: '',
+      CLAUDE_CODE_SESSION_ID: '',
     },
     encoding: 'utf8',
   })
 
+  // 无会话 ID 也能直接切换全局状态。
   const on = run(['on'])
   assert.equal(on.status, 0, on.stderr)
-  assert.equal(readMark('codex-manual', env).manualRemote, true)
-  assert.equal(readMark('codex-manual', env).awaitingManualRemote, false)
+  assert.equal(readDeviceMode(env).mode, 'remote')
+  assert.match(run(['status']).stdout, /remote confirmed \(global\)/)
+
+  // --session 只覆盖当前指定会话，不改全局。
+  const sessOff = run(['off', '--session', 'codex-manual'])
+  assert.equal(sessOff.status, 0, sessOff.stderr)
+  assert.equal(readMark('codex-manual', env).manualRemote, false)
+  assert.equal(readDeviceMode(env).mode, 'remote')
+  assert.deepEqual(remoteStatus(readMark('codex-manual', env), env), { remote: false, confirmed: true, local: true })
+
+  // 随后在带该会话环境变量时切换全局，会覆盖掉更早的会话级设定并清掉旧 override。
+  const globalOn = run(['on'], 'codex-manual')
+  assert.equal(globalOn.status, 0, globalOn.stderr)
+  assert.equal(readDeviceMode(env).mode, 'remote')
+  assert.equal(readMark('codex-manual', env).manualRemote, undefined)
+  assert.deepEqual(remoteStatus(readMark('codex-manual', env), env), { remote: true, confirmed: true, local: false })
+
   const off = run(['off'])
   assert.equal(off.status, 0, off.stderr)
-  assert.equal(readMark('codex-manual', env).manualRemote, false)
-  const missing = run(['on'], '')
-  assert.notEqual(missing.status, 0)
-  assert.equal(readMark('codex-manual', env).manualRemote, false)
+  assert.equal(readDeviceMode(env).mode, 'local')
+
+  const reset = run(['reset'])
+  assert.equal(reset.status, 0, reset.stderr)
+  assert.equal(readDeviceMode(env), null)
+
+  const badSession = run(['on', '--session', '../escape'])
+  assert.notEqual(badSession.status, 0)
 })
 
-test('只接受待确认问题的明确短答，自动记住选择；其他文字不触发', () => {
+test('只接受待确认问题的明确短答，自动写入全局动态状态；其他文字不触发', () => {
   const env = tempEnv()
   assert.equal(confirmedRemoteAnswer('远端'), true)
   assert.equal(confirmedRemoteAnswer('本机'), false)
@@ -167,19 +189,21 @@ test('只接受待确认问题的明确短答，自动记住选择；其他文�
   writeMark('s-answer', { remote: false, awaitingManualRemote: true }, env)
   const unrelated = runHook('manual-confirm.mjs', { session_id: 's-answer', prompt: '本机地址是 localhost' }, env)
   assert.equal(unrelated.status, 0, unrelated.stderr)
-  assert.equal(readMark('s-answer', env).manualRemote, undefined)
+  assert.equal(readDeviceMode(env), null)
   assert.equal(readMark('s-answer', env).awaitingManualRemote, false, '答非所问就撤掉待确认，免得几小时后一句 local 被当成答案')
   writeMark('s-answer', { awaitingManualRemote: true }, env)
 
   const reply = runHook('manual-confirm.mjs', { session_id: 's-answer', prompt: '远端' }, env)
   assert.equal(reply.status, 0, reply.stderr)
-  assert.match(JSON.parse(reply.stdout).hookSpecificOutput.additionalContext, /confirmed remote mode/)
-  assert.equal(readMark('s-answer', env).manualRemote, true)
+  assert.match(JSON.parse(reply.stdout).hookSpecificOutput.additionalContext, /confirmed remote mode globally/)
+  assert.equal(readDeviceMode(env).mode, 'remote')
   assert.equal(readMark('s-answer', env).awaitingManualRemote, false)
 
+  // 非待确认状态下，普通回复“本机”不会翻转全局状态。
   runHook('manual-confirm.mjs', { session_id: 's-answer', prompt: '本机' }, env)
-  assert.equal(readMark('s-answer', env).manualRemote, true, '已经确认后不被普通消息翻转')
+  assert.equal(readDeviceMode(env).mode, 'remote', '已经确认后不被普通消息翻转')
 
+  // 显式 --session 会话级标记仍随活跃消息续期。
   const f = join(sessionsDir(env), 's-answer.json')
   writeFileSync(f, JSON.stringify({ manualRemote: true, at: Date.now() - 48 * 60 * 60_000 }), 'utf8')
   runHook('manual-confirm.mjs', { session_id: 's-answer', prompt: '继续处理' }, env)
@@ -763,15 +787,19 @@ test('明确在本机的会话不再为 localhost 被推去开公网隧道', () 
   assert.equal(runHook('stop.mjs', { session_id: 's-local', last_assistant_message: '打开 http://localhost:5173/' }, env).stdout.trim(), '')
 })
 
-test('设备确认最多问两次，之后不再问；兜底命令带上会话 id', () => {
+test('设备确认最多问两次，之后不再问；兜底命令给出全局与单会话写法', () => {
   const env = tempEnv()
   writeMark('s-ask', { remote: false }, env)
   const input = { session_id: 's-ask', ...essayChoice }
   const first = runHook('ask-question.mjs', input, env)
-  assert.match(JSON.parse(first.stdout).hookSpecificOutput.permissionDecisionReason, /mp remote on --session s-ask/)
+  const firstReason = JSON.parse(first.stdout).hookSpecificOutput.permissionDecisionReason
+  assert.match(firstReason, /mp remote on/)
+  assert.match(firstReason, /--session s-ask/)
   writeSettings({ htmlReplies: true }, env)
   const second = runHook('stop.mjs', { session_id: 's-ask', last_assistant_message: REPORT }, env)
-  assert.match(JSON.parse(second.stdout).reason, /mp remote off --session s-ask/)
+  const secondReason = JSON.parse(second.stdout).reason
+  assert.match(secondReason, /mp remote off/)
+  assert.match(secondReason, /--session s-ask/)
   assert.equal(readMark('s-ask', env).confirmAsks, 2)
   assert.equal(runHook('ask-question.mjs', input, env).stdout.trim(), '')
   const afterCap = runHook('stop.mjs', { session_id: 's-ask', last_assistant_message: REPORT }, env)
@@ -927,4 +955,101 @@ test('确需 HTML 报告时确认未知设备，不自动要求公网隧道', ()
   assert.match(verdict.block, /HTML page/)
   assert.match(verdict.block, /mp remote on/)
   assert.doesNotMatch(verdict.block, /mp start --serve/)
+})
+
+test('全局动态设备状态跨会话生效，且支持 Happy / Claude 桌面端双向自动联动', () => {
+  const env = tempEnv()
+  writeSettings({ htmlReplies: true }, env)
+
+  // 1) 会话 A 确认“本机”后，全新会话 B 直接获得本机状态且 SessionStart 注入 HTML_LOCAL_CONTEXT。
+  writeMark('sess-a', { awaitingManualRemote: true }, env)
+  runHook('manual-confirm.mjs', { session_id: 'sess-a', prompt: '本机' }, env)
+  assert.equal(readDeviceMode(env).mode, 'local')
+
+  const startB = JSON.parse(runHook('session-start.mjs', { session_id: 'sess-b' }, env).stdout)
+  assert.equal(startB.hookSpecificOutput.additionalContext, HTML_LOCAL_CONTEXT)
+  assert.deepEqual(remoteStatus(readMark('sess-b', env), env), { remote: false, confirmed: true, local: true })
+
+  // 2) Happy 仅 SessionStart 不得自动翻转全局（防止后台常驻 daemon 误伤）。
+  const HAPPY = 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\happy\\node_modules\\@anthropic-ai\\claude-agent-sdk-win32-x64\\claude.exe'
+  runHook('session-start.mjs', { session_id: 'sess-happy' }, { ...env, CLAUDE_CODE_EXECPATH: HAPPY })
+  assert.equal(readDeviceMode(env).mode, 'local')
+
+  // 3) 真实用户消息回合（UserPromptSubmit）在 Happy 中运行 -> 自动将全局翻为 remote，跨端联动 Codex。
+  runHook('manual-confirm.mjs', { session_id: 'sess-happy', prompt: '看看进度' }, { ...env, CLAUDE_CODE_EXECPATH: HAPPY })
+  assert.equal(readDeviceMode(env).mode, 'remote')
+  const codexStop = JSON.parse(runHook('stop.mjs', { session_id: 'sess-b', last_assistant_message: 'http://localhost:5173/' }, env).stdout)
+  assert.equal(codexStop.decision, 'block')
+
+  // 4) 随后在 Claude Desktop 桌面端发消息（steeredByRemoteClient: false）-> 自动把全局翻回 local。
+  const app = join(env.MP_STATE_DIR, 'claude-app')
+  mkdirSync(join(app, 'claude-code-sessions', 'acc', 'org'), { recursive: true })
+  const steerFile = join(app, 'claude-code-sessions', 'acc', 'org', 'local_desk1.json')
+  writeFileSync(steerFile, JSON.stringify({ steeredByRemoteClient: false }), 'utf8')
+  runHook('stop.mjs', { session_id: 'sess-desk', last_assistant_message: 'ok' }, {
+    ...env, MP_CLAUDE_DESKTOP_DIR: app, CLAUDE_CODE_HOST_SESSION_ID: 'local_desk1',
+  })
+  assert.equal(readDeviceMode(env).mode, 'local')
+
+  // 5) 切回 Claude 手机端发消息（steeredByRemoteClient: true）-> 再次联动翻回 remote。
+  writeFileSync(steerFile, JSON.stringify({ steeredByRemoteClient: true }), 'utf8')
+  runHook('stop.mjs', { session_id: 'sess-desk', last_assistant_message: 'ok' }, {
+    ...env, MP_CLAUDE_DESKTOP_DIR: app, CLAUDE_CODE_HOST_SESSION_ID: 'local_desk1',
+  })
+  assert.equal(readDeviceMode(env).mode, 'remote')
+  clearDeviceMode(env)
+  assert.equal(readDeviceMode(env), null)
+})
+
+test('Claude 环境信号、本地无桥接识别与优先级覆盖规则', () => {
+  const env = tempEnv()
+  const claudeDir = join(env.MP_STATE_DIR, 'claude-home')
+  mkdirSync(join(claudeDir, 'sessions'), { recursive: true })
+  writeFileSync(join(claudeDir, 'sessions', '4321.json'), JSON.stringify({ pid: 4321, sessionId: 'c1' }), 'utf8')
+
+  const unbridgedEnv = { ...env, CLAUDECODE: '1', CLAUDE_PID: '4321', MP_CLAUDE_DIR: claudeDir }
+  assert.equal(claudeLocalUnbridged(unbridgedEnv), true)
+  assert.deepEqual(remoteStatus(null, unbridgedEnv), { remote: false, confirmed: true, local: true })
+
+  // 一旦挂上 CLAUDE_CODE_BRIDGE_SESSION_ID、sessions/<pid>.bridgeSessionId 或 SSH，不再视为无桥接本机。
+  assert.equal(claudeLocalUnbridged({ ...unbridgedEnv, CLAUDE_CODE_BRIDGE_SESSION_ID: 'br-1' }), false)
+  assert.equal(claudeLocalUnbridged({ ...unbridgedEnv, SSH_TTY: '/dev/pts/0' }), false)
+  writeFileSync(join(claudeDir, 'sessions', '4321.json'), JSON.stringify({ pid: 4321, bridgeSessionId: 'br-1' }), 'utf8')
+  assert.equal(claudeLocalUnbridged(unbridgedEnv), false)
+
+  // bridge / remote 环境始终压过全局 local。
+  writeDeviceMode('local', {}, env)
+  for (const remoteEnv of [
+    { ...env, CLAUDE_CODE_ENVIRONMENT_KIND: 'bridge' },
+    { ...env, CLAUDE_CODE_REMOTE: 'true' },
+    { ...env, CLAUDE_CODE_ENTRYPOINT: 'remote_desktop' },
+    { ...env, CLAUDE_CODE_ENTRYPOINT: 'ssh-remote' },
+  ]) {
+    assert.equal(envSaysHardRemote(remoteEnv), true)
+    assert.deepEqual(remoteStatus(null, remoteEnv), { remote: true, confirmed: true, local: false })
+  }
+
+  // 时间戳仲裁：旧会话标记不遮蔽更新的全局切换，更新的会话 --session 覆盖胜出。
+  writeMark('s-order', { manualRemote: false, manualRemoteAt: 1000 }, env)
+  writeDeviceMode('remote', { at: 2000 }, env)
+  assert.equal(remoteStatus(readMark('s-order', env), env).remote, true)
+  writeMark('s-order', { manualRemote: false, manualRemoteAt: 3000 }, env)
+  assert.equal(remoteStatus(readMark('s-order', env), env).remote, false)
+})
+
+test('Claude/Codex 子代理（agent_id）统一豁免表现拦截，但 PreToolUse 密钥保护仍生效', () => {
+  const env = tempEnv()
+  writeSettings({ htmlReplies: true }, env)
+  writeDeviceMode('remote', {}, env)
+  const sub = { session_id: 'sub-codex', agent_id: 'sub-1' }
+
+  assert.equal(runHook('session-start.mjs', sub, env).stdout.trim(), '')
+  assert.equal(runHook('manual-confirm.mjs', { ...sub, prompt: '远端' }, env).stdout.trim(), '')
+  assert.equal(runHook('ask-question.mjs', { ...sub, ...essayChoice }, env).stdout.trim(), '')
+  assert.equal(runHook('stop.mjs', { ...sub, last_assistant_message: `${REPORT}\nhttp://localhost:5173/` }, env).stdout.trim(), '')
+
+  const sec = runHook('pre-tool-use.mjs', {
+    ...sub, tool_name: 'Bash', tool_input: { command: 'mp secret run -- node -e 1' },
+  }, env)
+  assert.equal(JSON.parse(sec.stdout).hookSpecificOutput.permissionDecision, 'deny')
 })

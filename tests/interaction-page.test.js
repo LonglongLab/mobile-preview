@@ -157,11 +157,12 @@ test('一整页都是字、什么也没画的页面会被点出来——那是�
     + `<input name="a"><button data-mp-submit>ok</button></body></html>`
   const v = checkPage(wall)
   assert.equal(v.ok, true, '这只是提醒，不是拒绝：有些问题真的只能用文字问')
-  assert.match(v.warnings.join(' '), /nothing drawn/)
+  assert.match(v.warnings.join(' '), /no main subject/)
 
+  assert.ok(!checkPage(wall.replace('<p>', '<table></table><p>')).warnings.some(w => w.includes('no main subject')))
   // 画了东西就不再提醒：内联 SVG 算，用 HTML/CSS 画的用 <figure> 标出来也算。
-  assert.equal(checkPage(wall.replace('<p>', '<svg viewBox="0 0 1 1"></svg><p>')).warnings.join(' ').includes('nothing drawn'), false)
-  assert.equal(checkPage(wall.replace('<p>', '<figure><div class="bar"></div></figure><p>')).warnings.join(' ').includes('nothing drawn'), false)
+  assert.equal(checkPage(wall.replace('<p>', '<svg viewBox="0 0 1 1"></svg><p>')).warnings.join(' ').includes('no main subject'), false)
+  assert.equal(checkPage(wall.replace('<p>', '<figure><div class="bar"></div></figure><p>')).warnings.join(' ').includes('no main subject'), false)
 })
 
 test('prose 把中文按字算、英文按词算——不然中文页面永远触不到门槛', () => {

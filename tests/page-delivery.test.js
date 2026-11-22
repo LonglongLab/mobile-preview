@@ -172,13 +172,26 @@ test('a file beside the page is refused by build and ask, by its reference', asy
   assert.match(a.stderr, /chart\.png/)
 })
 // ---- the reference pages ----
+async function buildReference(name, out) {
+  const result = await ws.mp(['html', 'build', join(EXAMPLES, name + '.src.html'), '--out', out, '--json'])
+  assert.equal(result.status, 0, result.stderr)
+  const report = JSON.parse(result.stdout)
+  assert.equal(report.browser, 'checked at 390×844 and 1280×800')
+  for (const { name: viewport } of VIEWPORTS) {
+    const sections = report.sectionBudgets[viewport]
+    assert.ok(sections.length > 0)
+    for (const row of sections) {
+      assert.equal(row.used + row.remaining, 120)
+      assert.ok(row.remaining >= 0)
+    }
+  }
+}
+
 
 test('SelfAtlas: labels and ratios read without scripts; with scripts the dots replace them, nothing twice', async (t) => {
   if (missing) return t.skip(missing)
   const out = join(ws.root, 'selfatlas.html')
-  const b = await ws.mp(['html', 'build', join(EXAMPLES, 'selfatlas-statement.src.html'), '--out', out])
-  assert.equal(b.status, 0, b.stderr)
-  assert.match(b.stdout, /checked at 390×844 and 1280×800/)
+  await buildReference('selfatlas-statement', out)
   const groups = [['首轮直接保存', '4/9'], ['同批回放', '12/12'], ['独立新题', '4/4']]
   const browser = await launch()
   try {
@@ -206,9 +219,7 @@ test('SelfAtlas: labels and ratios read without scripts; with scripts the dots r
 test('secret approval: built, asked, a case lights its path, and the answer comes back', async (t) => {
   if (missing) return t.skip(missing)
   const out = join(ws.root, 'secret-approval.html')
-  const b = await ws.mp(['html', 'build', join(EXAMPLES, 'secret-approval.src.html'), '--out', out])
-  assert.equal(b.status, 0, b.stderr)
-  assert.match(b.stdout, /checked at 390×844 and 1280×800/)
+  await buildReference('secret-approval', out)
   const a = await ask(out)
   assert.equal(a.status, 0, a.stderr)
   const browser = await launch()
@@ -231,6 +242,32 @@ test('secret approval: built, asked, a case lights its path, and the answer come
     assert.equal(w.status, 'submitted')
     assert.equal(w.disposition, 'answered')
     assert.deepEqual(w.answers, { decision: 'once' })
+
+    // Re-ask through the CLI: an invalid replacement must leave the first answer intact.
+    const stateFile = join(ws.state, 'interactions', a.out.id + '.json')
+    const snapshot = () => JSON.parse(readFileSync(stateFile, 'utf8'))
+    const prior = snapshot()
+    const reask = (file) => ws.mp(['interaction', 'ask', '--id', a.out.id, '--html', file, '--json'])
+    const wall = ws.file('reopen', 'wall.src.html', page(H1 + '<ul><li>' + '字'.repeat(121) + '</li></ul>' + FORM))
+    const rejected = await reask(wall)
+    assert.notEqual(rejected.status, 0)
+    assert.match(rejected.stdout + rejected.stderr, /unfolded prose/)
+    assert.equal(snapshot().revision, prior.revision)
+    assert.equal(snapshot().contentDigest, prior.contentDigest)
+    assert.deepEqual(snapshot().response, prior.response)
+    assert.deepEqual(snapshot().draft, prior.draft)
+
+    const replacement = ws.file('reopen', 'table.src.html', page(H1 + '<table><tr><td>仅这一次</td></tr></table>' + FORM))
+    const second = await reask(replacement)
+    assert.equal(second.status, 0, second.stderr)
+    const link = JSON.parse(second.stdout)
+    assert.equal(link.revision, 2)
+    const next = (await open(browser, link.localUrl)).tab
+    await next.getByLabel('仅这一次').check()
+    await next.locator('[data-mp-submit]').click()
+    await next.locator('[data-mp-receipt]').filter({ hasText: '已提交' }).waitFor()
+    const nextAnswer = await ws.mp(['interaction', 'wait', '--id', a.out.id, '--json'])
+    assert.deepEqual(JSON.parse(nextAnswer.stdout).answers, { d: 'once' })
   } finally { await browser.close(); await close(a.out?.id) }
 })
 

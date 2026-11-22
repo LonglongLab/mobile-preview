@@ -329,13 +329,11 @@ avoid; not having the page does not make it any easier to read on a phone.
 ### Writing the page
 
 Decision pages and HTML reports are written the same way: one source file,
-built and checked by `mp html build`, drawn rather than written out.
+built and checked by `mp html build`. Keep straightforward answers in chat.
 
-**First decide whether to draw at all.** Say in one sentence what the reader
-will see at a glance on the page — the branches a request can take, the
-before and after, the numbers side by side. If you cannot, the content
-belongs in chat. Never move a long reply into a page; that is the failure
-this section exists to prevent.
+Open with a conclusion or decision (h1, at most 40 units). Use a short list for changes, a compact table for comparable options, or a figure for relationships. Put the decisive costs, exceptions and unknowns beside the relevant item. For a Markdown preview, read the current source and faithfully condense it; preserve numbers, negation, limits, pending decisions and the author's position. Keep the source intact and use its project-relative path as text when needed. Chat input can go directly to a temporary page.
+
+Keep at most 80 units before the main subject and 120 units of visible text per section (CJK characters and whitespace-delimited words). Table headings, cells, list items and descriptions inside figure/mp-side share that section budget. Count visible text once. Exclude h1, figcaption, SVG and the full mp-flow, mp-bars, mp-ratio and mp-cases subtrees. A closed disclosure contributes its summary. Favor up to four columns, six data rows and five list items as writing guidance. Check the first screen at phone and desktop widths.
 
 **Write `<name>.src.html` and build it.** Link the kit in `<head>` with
 `<link rel="stylesheet" href="mp-kit.css" data-mp-kit>` (using any `<mp-…>`
@@ -358,7 +356,7 @@ the host's viewer. `ask` and `--serve` run the same checks on their own.
 1. One claim per figure: each figure is a `<figure>` whose `<figcaption>` states
    the claim in one sentence (≤ 40 字).
 2. The first screen is the answer: an `<h1>` that states the conclusion (≤ 40
-   字), then the main figure. When the reader must decide, say so up there.
+   字), then the figure, table or list. When the reader must decide, say so up there.
 3. Draw the mechanism, not its name. Every arrow gets a verb: 放行, 转人工,
    写入档案.
 4. Flows branch, comparisons align before and after, numbers become charts.
@@ -418,8 +416,7 @@ first case on load.
 **Review the rendered page.** A passing build is the floor, not proof of
 understanding. Look at it at phone width and try its controls (a decision page on the
 `127.0.0.1` link `ask` prints, a report as the built file): can
-the reader say what happened and where they have to decide from the figures
-alone, with the evidence folded? If not, redraw the figure.
+the reader identify what happened and what could change their choice, with the evidence folded?
 
 **Written for a phone, opened just as often on a laptop.** Design for 390 px
 and leave the desktop to the injected base stylesheet: it caps `<body>` at
@@ -548,12 +545,7 @@ A switch the user flips, for every session on this machine: `mp html on`,
 `mp html off`, `mp html status`. Off by default. Run it when they ask for it —
 "复杂的回复用网页给我", "以后长回答都出 HTML" — and never on your own.
 
-While it is on, a reply whose answer reads better as a picture than as chat
-— branches, a comparison, numbers, a sequence — is drawn as a page instead,
-following *Writing the page* above: `<name>.src.html` in the system temp
-directory, built with `mp html build`. Length alone is not the reason; a long
-reply with nothing to draw stays in chat, shortened. A report need not ask
-for a decision. Then:
+While it is on, use a temporary page when the reader needs to compare, follow changes or weigh alternatives. Follow *Writing the page* and build the temporary `<name>.src.html`. Brief answers stay in chat. A report can stand on its own. Then:
 
 - At this computer: show it with the host's own way of rendering an HTML file
   if it has one (a send-file tool with a render display), otherwise give its

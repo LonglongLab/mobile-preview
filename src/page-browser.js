@@ -10,7 +10,7 @@
 //     source misses — a srcset candidate, an SVG <image href>, a CSS
 //     background, a <noscript> fallback — and ignores what it would wrongly
 //     flag: a URL in a comment, a script string, CSS `content: "url(…)"`.
-//   - finds the conclusion and the main figure the reader actually meets:
+//   - finds the conclusion and the main subject the reader actually meets:
 //     rendered, not folded or hidden, and inside the first screen.
 //   - measures captions, flow labels and open prose on what is rendered.
 //
@@ -23,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { INTERACTION_CSP } from './interaction-form.js'
 import { findBrowserExecutable } from './browser.js'
 import { prose } from './interaction-page.js'
-import { DRAWN_SELECTOR, LIMITS } from './page-visual.js'
+import { SUBJECT_SELECTOR, LIMITS } from './page-visual.js'
 
 // The phone is a phone: its pixel density (Chromium fetches only the srcset
 // candidate it picks), and touch with mobile layout, so `(pointer: coarse)`
@@ -45,7 +45,7 @@ const ANSWERS = '[data-mp-decision], input[name], select[name], textarea[name], 
 const BRIDGE = /^\/(?:state|draft|submit)$/
 const words = (text) => prose(String(text ?? '').replace(/</g, ' ')).words
 // Runs inside the page. Plain function, no closures: playwright serialises it.
-function measure([drawnSel, answersSel]) {
+function measure([subjectSel, answersSel]) {
   // The layout viewport. With mobile emulation innerWidth can grow to fit
   // an overflowing page; clientWidth stays the device width.
   const vw = document.documentElement.clientWidth
@@ -90,16 +90,22 @@ function measure([drawnSel, answersSel]) {
     return b.bottom > 0 && b.top < vh * 0.8 && b.right > 0 && b.left < vw
   }
   // The first candidate on the first screen; failing that, the first shown.
-  const pick = (sel) => {
+  const pick = (sel, content = (el) => [el]) => {
     let first = null
     for (const el of document.querySelectorAll(sel)) {
-      if (onFirstScreen(el)) return { el, ok: true }
-      if (!first && shown(el)) first = el
+      for (const item of content(el)) {
+        if (onFirstScreen(item)) return { el, ok: true }
+        if (!first && shown(item)) first = item
+      }
     }
     return first ? { el: first, ok: false } : null
   }
-  const heading = pick('h1')
-  const figure = pick(drawnSel)
+  const heading = pick('h1', (el) => el.innerText.trim() ? [el] : [])
+  const subject = pick(subjectSel, (el) => {
+    if (!el.matches('table, ul, ol')) return [el]
+    const cells = el.querySelectorAll(el.matches('table') ? 'td' : 'li')
+    return [...cells].filter((cell) => cell.innerText.trim() && rendered(cell))
+  })
 
   const own = (el, sel) => [...el.querySelectorAll(sel)].find((c) => c.closest('figure') === el) || null
   const figures = [...document.querySelectorAll('figure')].filter(rendered).map((f) => {
@@ -123,23 +129,23 @@ function measure([drawnSel, answersSel]) {
   const badRatio = [...document.querySelectorAll('mp-ratio')].some((r) => !r.hasAttribute('n') || !r.hasAttribute('of'))
   const badBar = [...document.querySelectorAll('mp-bar')].some((b) => !b.hasAttribute('value'))
 
-  // Open prose: rendered text outside drawings and outside the <h1>, split
-  // into sections at each <section> and <h2>, and the part that comes before
-  // the main figure.
+  // Graph labels have their own rules. Comparisons, native tables and lists
+  // contain ordinary prose, including inside a figure.
+  const excluded = 'h1, figcaption, svg, mp-flow, mp-bars, mp-ratio, mp-cases, script, style, template, noscript'
   const sections = [{ heading: null, text: '' }]
   let before = ''
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     if (n.nodeType === 1) {
-      if ((n.tagName === 'SECTION' || n.tagName === 'H2') && rendered(n)) {
+      if ((n.tagName === 'SECTION' || n.tagName === 'H2') && !n.closest(excluded) && rendered(n)) {
         sections.push({ heading: n.tagName === 'H2' ? n.innerText : null, text: '' })
       }
       continue
     }
     const p = n.parentElement
-    if (!p || p.closest(`${drawnSel}, h1, script, style, template, noscript`) || !rendered(p)) continue
+    if (!p || p.closest(excluded) || !rendered(p)) continue
     sections[sections.length - 1].text += ` ${n.data}`
-    if (figure && figure.ok && (figure.el.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_PRECEDING)) before += ` ${n.data}`
+    if (subject && subject.ok && (subject.el.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_PRECEDING)) before += ` ${n.data}`
   }
 
   return {
@@ -148,8 +154,8 @@ function measure([drawnSel, answersSel]) {
     overflow,
     wide,
     heading: heading ? { ok: heading.ok, box: box(heading.el), text: heading.el.innerText } : null,
-    anyFigure: document.querySelectorAll(drawnSel).length,
-    figure: figure ? { ok: figure.ok, box: box(figure.el) } : null,
+    anySubject: document.querySelectorAll(subjectSel).length,
+    subject: subject ? { ok: subject.ok, box: box(subject.el) } : null,
     figures,
     loose: [...new Set(loose)],
     flows,
@@ -178,7 +184,7 @@ const clip = (s, n = 24) => {
 
 // The rules, from one measurement. `looks`: the page works but does not show
 // its answer.
-function judge(m, vp, expectFigure, looks, warnings) {
+function judge(m, vp, expectSubject, looks, warnings) {
   if (m.overflow > 1) {
     looks.push(`${vp}: the page scrolls sideways by ${Math.round(m.overflow)}px`
       + (m.wide.length ? ` (${m.wide.join(', ')})` : '') + '; let it wrap or shrink instead of fixing a width')
@@ -190,17 +196,17 @@ function judge(m, vp, expectFigure, looks, warnings) {
     looks.push(`${vp}: the \`<h1>\` is rendered ${where(m.heading.box, m.vw, m.vh)}, not on the first screen; the conclusion opens the page`)
   } else if (words(m.heading.text) > LIMITS.conclusion) {
     looks.push(`${vp}: the visible \`<h1>\` is ${words(m.heading.text)} words; the conclusion gets at most ${LIMITS.conclusion}. `
-      + 'Say the answer in one sentence and move the reasons into the figure')
+      + 'Say the answer in one sentence and put supporting detail below it')
   }
-  if (!m.figure && (m.anyFigure || expectFigure)) {
-    looks.push(`${vp}: no figure is visible when the page opens — `
-      + (m.anyFigure ? 'each one is folded, hidden or has no size' : 'the source has one, but none is left once its scripts have run')
-      + '; put the main figure on the first screen, unfolded')
-  } else if (m.figure && !m.figure.ok) {
-    looks.push(`${vp}: the first visible figure is ${where(m.figure.box, m.vw, m.vh)}, not on the first screen; move it up under the conclusion`)
-  } else if (m.figure && words(m.before) > LIMITS.beforeFigure) {
-    looks.push(`${vp}: ${words(m.before)} words come before the first figure; at most ${LIMITS.beforeFigure}. `
-      + 'The first screen is the conclusion and the main figure')
+  if (!m.subject && (m.anySubject || expectSubject)) {
+    looks.push(`${vp}: no main subject is visible when the page opens — `
+      + (m.anySubject ? 'each candidate is empty, folded, hidden or has no size' : 'the source has one, but none is left once its scripts have run')
+      + '; put the main subject on the first screen, unfolded')
+  } else if (m.subject && !m.subject.ok) {
+    looks.push(`${vp}: the first visible subject is ${where(m.subject.box, m.vw, m.vh)}, not on the first screen; move it up under the conclusion`)
+  } else if (m.subject && words(m.before) > LIMITS.beforeSubject) {
+    looks.push(`${vp}: ${words(m.before)} words come before the first subject; at most ${LIMITS.beforeSubject}. `
+      + 'The first screen is the conclusion and the main subject')
   }
   m.figures.forEach((cap, i) => {
     if (cap === null) looks.push(`figure ${i + 1} has no \`<figcaption>\`: give it one sentence that states its claim`)
@@ -224,23 +230,27 @@ function judge(m, vp, expectFigure, looks, warnings) {
   })
   if (m.badRatio) looks.push('every `<mp-ratio>` needs both `n` and `of`: a share without its denominator cannot be read')
   if (m.badBar) looks.push('every `<mp-bar>` needs a `value`')
-  m.sections.forEach((s, i) => {
+  const budgets = m.sections.map((s, i) => {
     const n = words(s.text)
+    return { section: i + 1, heading: s.heading, used: n, remaining: LIMITS.section - n }
+  })
+  budgets.forEach(({ used: n, heading }, i) => {
     if (n <= LIMITS.section) return
-    const name = s.heading ? `section "${clip(s.heading)}"` : i === 0 ? 'the opening section' : `section ${i + 1}`
+    const name = heading ? `section "${clip(heading)}"` : i === 0 ? 'the opening section' : `section ${i + 1}`
     looks.push(`${name} has ${n} words of unfolded prose; at most ${LIMITS.section}. `
-      + 'Turn sentences into labels in a figure, or fold the detail into `<mp-evidence>`')
+      + 'Shorten the visible text or fold supporting detail into `<mp-evidence>`')
   })
   if (m.decision && m.decisionTop !== null && m.decisionTop > m.vh * 2) {
     warnings.push(`${vp}: the first answer control is ${Math.round(m.decisionTop / m.vh * 10) / 10} screens down; `
       + 'say near the top what the reader has to decide, or mark it with `data-mp-decision`')
   }
+  return budgets
 }
-// `expectFigure`: the source draws something, so a rendered page with no
+// `expectSubject`: the source draws something, so a rendered page with no
 // visible figure lost it on the way. `bridge`: the page is the `ask` version,
 // whose injected bridge talks to /state, /draft and /submit.
 export async function checkInBrowser(html, {
-  timeoutMs = 20_000, expectFigure = false, bridge = false, filename = 'report.html',
+  timeoutMs = 20_000, expectSubject = false, bridge = false, filename = 'report.html',
 } = {}) {
   let chromium
   try {
@@ -258,6 +268,7 @@ export async function checkInBrowser(html, {
   const problems = new Set()
   const looks = []
   const warnings = []
+  const sectionBudgets = {}
   // A virtual file at the actual output name. Fulfill the document from
   // memory and abort subresource requests before Chromium reads any files.
   const diskUrl = pathToFileURL(join(tmpdir(), `mp-check-${randomUUID()}`, 'output', basename(filename))).href
@@ -348,7 +359,11 @@ export async function checkInBrowser(html, {
         if (url.startsWith('data:')) problems.add('an inline image could not be decoded')
         else recordRequest(url, pageUrl)
       }
-      if (checkLayout) judge(await page.evaluate(measure, [DRAWN_SELECTOR, ANSWERS]), checkLayout, expectFigure, looks, warnings)
+      if (checkLayout) {
+        const metrics = await page.evaluate(measure, [SUBJECT_SELECTOR, ANSWERS])
+        const budgets = judge(metrics, checkLayout, expectSubject, looks, warnings)
+        if (pageUrl === (bridge ? WEB_URL : diskUrl)) sectionBudgets[checkLayout] = budgets
+      }
     } finally {
       await ctx.close()
     }
@@ -362,5 +377,5 @@ export async function checkInBrowser(html, {
   } finally {
     await browser.close().catch(() => {})
   }
-  return { problems: [...problems], looks: [...new Set(looks)], warnings: [...new Set(warnings)] }
+  return { problems: [...problems], looks: [...new Set(looks)], warnings: [...new Set(warnings)], sectionBudgets }
 }

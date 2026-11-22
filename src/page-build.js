@@ -66,20 +66,22 @@ export async function validatePage(source, {
   // waived. `looks`: it works but does not show its answer — waived by
   // MP_VISUAL_CHECK=warn.
   const broken = contract.problems.filter(keep)
-  const warnings = contract.warnings.filter(keep).filter((w) => !/nothing drawn/.test(w))
+  const warnings = contract.warnings.filter(keep).filter((w) => !/no main subject/.test(w))
   const visual = checkVisual(html)
   const looks = [...visual.problems]
 
+  let sectionBudgets = {}
   let checked = 'not run: fix the problems above first'
   if (!broken.length && !(looks.length && visualBlocks())) {
     if (!browser) checked = 'skipped: --no-browser'
     else {
       const r = await checkInBrowser(deliveredHtml(html, { delivery }), {
-        expectFigure: visual.drawn > 0, bridge: delivery === 'ask', filename,
+        expectSubject: visual.subject, bridge: delivery === 'ask', filename,
       })
       if (r.skipped) checked = `skipped: ${r.skipped}`
       else {
         checked = 'checked at 390×844 and 1280×800'
+        sectionBudgets = r.sectionBudgets
         broken.push(...r.problems)
         looks.push(...r.looks)
         warnings.push(...r.warnings)
@@ -94,7 +96,7 @@ export async function validatePage(source, {
   if (!visualBlocks()) warnings.push(...looks)
   const problems = [...broken, ...blockingLooks]
 
-  return { ok: problems.length === 0, html, decision, problems, broken, looks: blockingLooks, warnings, browser: checked }
+  return { ok: problems.length === 0, html, decision, problems, broken, looks: blockingLooks, warnings, browser: checked, sectionBudgets }
 }
 
 export async function buildPageFile(src, { out = null, browser = true } = {}) {
@@ -116,5 +118,6 @@ export async function buildPageFile(src, { out = null, browser = true } = {}) {
     problems: r.problems,
     warnings: r.warnings,
     browser: r.browser,
+    sectionBudgets: r.sectionBudgets,
   }
 }

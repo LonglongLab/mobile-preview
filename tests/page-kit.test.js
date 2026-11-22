@@ -38,12 +38,16 @@ test('the page\'s own markup and scripts are left byte for byte', () => {
   assert.ok(out.includes(body), 'everything the page wrote is still there, unchanged')
 })
 
-test('without a browser: an h1 and a figure are required, nothing else is guessed', () => {
+test('without a browser: an h1 and a subject candidate are required, nothing else is guessed', () => {
   assert.deepEqual(checkVisual(GOOD).problems, [])
+  for (const candidate of ['<table></table>', '<ol></ol>', '<ul></ul>']) {
+    assert.ok(checkVisual(page('<h1>结果</h1>' + candidate)).ok)
+    assert.equal(checkVisual(page('<h1>结果</h1><template>' + candidate + '</template>')).ok, false)
+  }
   assert.match(checkVisual(page(FIG)).problems.join(' '), /no `<h1>`/)
   assert.match(checkVisual(page(`<template><h1>结论</h1></template>${FIG}`)).problems.join(' '), /no `<h1>`/)
-  assert.match(checkVisual(page('<h1>结论</h1><p>只有字。</p>')).problems.join(' '), /nothing is drawn/)
-  assert.match(checkVisual(page(`<h1>结论</h1><!-- ${FIG} -->`)).problems.join(' '), /nothing is drawn/)
+  assert.match(checkVisual(page('<h1>结论</h1><p>只有字。</p>')).problems.join(' '), /no main subject/)
+  assert.match(checkVisual(page(`<h1>结论</h1><!-- ${FIG} -->`)).problems.join(' '), /no main subject/)
 })
 
 test('static resource scan: comments and script bodies fetch nothing; real tags and CSS still refused', () => {
@@ -74,7 +78,7 @@ test('MP_VISUAL_CHECK=warn turns visual refusals into warnings, never contract o
   try {
     const r = await validatePage(page('<h1>结论</h1><p>只有字</p>'), { browser: false })
     assert.deepEqual(r.problems, [])
-    assert.match(r.warnings.join(' '), /nothing is drawn/)
+    assert.match(r.warnings.join(' '), /no main subject/)
     assert.match((await validatePage(GOOD, { kind: 'decision', browser: false })).problems.join(' '), /data-mp-submit/)
   } finally {
     if (before === undefined) delete process.env.MP_VISUAL_CHECK
@@ -93,6 +97,6 @@ test('build writes <name>.html from <name>.src.html, and nothing when a ✗ rema
   const bad = ws.file('b', 'wall.src.html', page('<h1>结论</h1><p>只有字。</p>'))
   const no = await ws.mp(['html', 'build', bad, '--no-browser'])
   assert.equal(no.status, 1)
-  assert.match(no.stderr, /✗ nothing is drawn/)
+  assert.match(no.stderr, /✗ no main subject/)
   assert.equal(existsSync(join(ws.root, 'b', 'wall.html')), false)
 })

@@ -105,27 +105,9 @@ opt out with `<body data-mp-layout="full">`, and size what is inside fluidly —
 `clamp()`, percentages, `repeat(auto-fit,minmax(16rem,1fr))` — instead of fixed
 pixel widths.
 
-**Default to the eli5 visual explainer style.** Use the `eli5` skill when
-available: big pictures, few words, understandable without prior knowledge.
-Do not select `baoyu-design` for mobile-preview reports unless the user
-explicitly requests it. This is a presentation preference, not permission to
-remove facts or uncertainty.
+Open with a conclusion or decision (h1, at most 40 units). Use a short list for changes, a compact table for comparable options, or a figure for relationships. Put the decisive costs, exceptions and unknowns beside the relevant item. For a Markdown preview, read the current source and faithfully condense it; preserve numbers, negation, limits, pending decisions and the author's position. Keep the source intact and use its project-relative path as text when needed. Chat input can go directly to a temporary page.
 
-Build a few visual panels, each answering one question with a diagram and short
-labels. Use timelines for timing and bounded regions with arrows for access
-boundaries. Keep the key risk beside the relevant visual; put supporting prose
-and sources in `<details>`. Avoid repeated text-card grids, long introductions,
-and the same generic report template on every topic. Choose composition and
-colour to clarify this topic, rather than decorating paragraphs.
-
-**Explain with big pictures and few words.** Identify what the reader needs
-to understand or judge. Explain for someone new to the topic, while respecting
-any expertise already stated in context.
-
-**Let the main picture carry the explanation.** Show the change, relationship,
-sequence, comparison or mechanism itself. Use short labels and a brief
-conclusion. Text cards and decorative graphics do not replace an explanation.
-Draw with HTML/CSS or inline SVG; mark a CSS-drawn diagram with `<figure>`.
+Keep at most 80 units before the main subject and 120 units of visible text per section (CJK characters and whitespace-delimited words). Table headings, cells, list items and descriptions inside figure/mp-side share that section budget. Count visible text once. Exclude h1, figcaption, SVG and the full mp-flow, mp-bars, mp-ratio and mp-cases subtrees. A closed disclosure contributes its summary. Favor up to four columns, six data rows and five list items as writing guidance. Check the first screen at phone and desktop widths.
 
 **Use interaction to reveal consequences.** When useful, let meaningful inputs
 or steps change an outcome derived from evidence or stated assumptions. Show
@@ -137,7 +119,7 @@ near the related picture or choice; fold optional sources and depth into
 Can the reader understand the key relationship, locate what could change the
 judgment, and give precise feedback? Review visual hierarchy and readable
 labels. A short word count, a visual tag or an absent CLI warning is not proof
-of understanding. Rewrite the picture and necessary wording when it does not
+of understanding. Revise the presentation and wording when it does not
 explain the issue. Plain text or a form is enough when there is no useful
 visual relationship to show.
 

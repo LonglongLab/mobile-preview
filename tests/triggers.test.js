@@ -696,10 +696,13 @@ test('hooks.json 把两个新触发挂在对的事件上，指向真实存在的
   }
 })
 
-test('会话提示保留大图少字方向，并要求在第一张页面前加载完整 skill', () => {
+test('会话和 Stop 提示允许图、表格和清单，并要求在第一张页面前加载完整 skill', () => {
   assert.match(REMOTE_CONTEXT, /skill before your first page/i)
-  assert.match(REMOTE_CONTEXT, /big pictures and few\s+words/i)
-  assert.match(REMOTE_CONTEXT, /main picture show the relationship/i)
+  for (const context of [REMOTE_CONTEXT, HTML_CONTEXT]) assert.match(context, /figure, compact table or short list/)
+  for (const remote of [true, false]) {
+    const hint = stopDecide({ last_assistant_message: '长'.repeat(8000) }, { html: true, local: !remote, remote })
+    assert.match(hint.block, /figure, compact table or short list/)
+  }
   assert.match(REMOTE_CONTEXT, /decision-critical limits visible/i)
 })
 

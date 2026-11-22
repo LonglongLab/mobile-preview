@@ -1,17 +1,4 @@
-// Whether a page shows its answer instead of writing it out.
-//
-// The rules (a conclusion on the first screen, a figure under it, captions
-// and labels short, little open prose) are judged in Chromium, on the real
-// DOM of the page as delivered: see page-browser.js. Chromium knows what is
-// folded, hidden, off screen or removed by a script; a reading of the source
-// does not, and every attempt here to approximate it was another way to be
-// wrong.
-//
-// What stays here is what the source alone settles, for when no browser is
-// available: there is an <h1>, and something is drawn.
-//
-// The thresholds are the starting values from
-// docs/superpowers/plans/2026-11-21-visual-delivery.md.
+import { parse } from 'parse5'
 
 export const LIMITS = {
   conclusion: 40, // the <h1>: one sentence that is the answer
@@ -19,25 +6,27 @@ export const LIMITS = {
   label: 12, // a node in <mp-flow>
   nodes: 6, // main nodes per <mp-flow>
   section: 120, // unfolded prose per section
-  beforeFigure: 80, // prose between the top of the page and the first figure
+  beforeSubject: 80, // prose between the top of the page and the first subject
 }
 
-export const DRAWN_SELECTOR = 'figure, svg, mp-flow, mp-compare, mp-bars, mp-ratio, mp-cases'
-const DRAWN = /<(?:figure|svg|mp-flow|mp-compare|mp-bars|mp-ratio|mp-cases)\b/gi
+const subjects = new Set(['figure', 'svg', 'mp-flow', 'mp-compare', 'mp-bars', 'mp-ratio', 'mp-cases', 'table', 'ul', 'ol'])
+export const SUBJECT_SELECTOR = [...subjects].join(', ')
 
-// What the reader can never see, whatever the layout.
-const unseen = (html) => String(html ?? '')
-  .replace(/<!--[\s\S]*?-->/g, ' ')
-  .replace(/<(script|style|template|noscript|title)\b[\s\S]*?<\/\1>/gi, ' ')
-
+// Source presence only. Chromium checks what remains on screen after rendering.
 export function checkVisual(html) {
-  const s = unseen(html)
-  const problems = []
-  if (!/<h1\b/i.test(s)) problems.push('no `<h1>`: open the page with one sentence that states the conclusion, not the topic')
-  const drawn = (s.match(DRAWN) || []).length
-  if (!drawn) {
-    problems.push('nothing is drawn: no `<figure>`, `<svg>` or `<mp-…>` figure. A page exists to show what chat '
-      + 'cannot: draw the branches, the before and after, the numbers. If nothing can be drawn, keep it in chat')
+  let heading = false
+  let subject = false
+  const pending = [parse(String(html ?? ''))]
+  while (pending.length && !(heading && subject)) {
+    const node = pending.pop()
+    heading ||= node.tagName === 'h1'
+    subject ||= subjects.has(node.tagName)
+    if (node.childNodes && !['template', 'noscript', 'script', 'style'].includes(node.tagName)) {
+      for (const child of node.childNodes) pending.push(child)
+    }
   }
-  return { ok: problems.length === 0, problems, warnings: [], drawn }
+  const problems = []
+  if (!heading) problems.push('no `<h1>`: open with the conclusion or decision')
+  if (!subject) problems.push('no main subject: use a figure, a compact table or a short list')
+  return { ok: problems.length === 0, problems, subject }
 }

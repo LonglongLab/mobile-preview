@@ -134,7 +134,7 @@ PowerShell: use \`mp.cmd\`.
 // the fact means the same reply gets written twice.
 export const HTML_CONTEXT = `<mobile-preview-html>
 HTML replies are on (\`mp html on\`). ${SCOPE}
-Only if a picture reads better than chat, draw a temp page, never a copy of the text. ${PAGE_STYLE}
+Use a temp page when comparing or following changes takes effort. Keep simple answers in chat. ${PAGE_STYLE}
 Use the host HTML viewer or an absolute file link; only confirmed remote delivery needs \`mp start --serve <file>\`.
 Never ask device mode at startup or for ordinary questions. Only for needed HTML, prepare it first; if mode is still unknown, ask "远端还是本机？" before delivery.
 Reply with one line of conclusion and the link. Short answers, code and logs stay in chat.

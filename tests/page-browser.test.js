@@ -14,7 +14,7 @@ before(async () => { missing = await browserMissing() })
 
 // Everything the check says about a page, in one string.
 async function verdict(html, opts = {}) {
-  const r = await checkInBrowser(inlineKit(html), { expectFigure: true, ...opts })
+  const r = await checkInBrowser(inlineKit(html), { expectSubject: true, ...opts })
   return [...r.problems, ...r.looks].join(' | ')
 }
 const H1 = '<h1>只有拿不准的才问你</h1>'
@@ -51,16 +51,16 @@ test('URLs that load nothing are not refused: comments, script strings, CSS text
 
 test('a figure folded away, removed by a script, or moved off screen is refused; a later good one is chosen', async (t) => {
   if (missing) return t.skip(missing)
-  assert.match(await verdict(page(`${H1}<details><summary>看图</summary>${FIG}</details>`)), /no figure is visible/)
-  assert.match(await verdict(page(`${H1}<details><summary>看图</summary>${SVG}</details>`)), /no figure is visible/)
+  assert.match(await verdict(page(`${H1}<details><summary>看图</summary>${FIG}</details>`)), /no main subject is visible/)
+  assert.match(await verdict(page(`${H1}<details><summary>看图</summary>${SVG}</details>`)), /no main subject is visible/)
   assert.equal(await verdict(page(`${H1}<details><summary>${SVG} 看图</summary><p>x</p></details>`)), '')
   assert.match(await verdict(page(`${H1}${FIG}<script>document.querySelector('figure').remove()</script>`)),
     /none is left once its scripts have run/)
   const head = '<style>html,body{overflow-x:hidden}.up{position:relative;top:-400px}.side{position:relative;left:-3000px}</style>'
   for (const cls of ['up', 'side']) {
     const v = await verdict(page(`${H1}<figure class="${cls}"><figcaption>图</figcaption>${SVG}</figure>`, { head }))
-    assert.match(v, /phone 390×844: the first visible figure is .*not on the first screen/)
-    assert.match(v, /desktop 1280×800: the first visible figure is .*not on the first screen/)
+    assert.match(v, /phone 390×844: the first visible subject is .*not on the first screen/)
+    assert.match(v, /desktop 1280×800: the first visible subject is .*not on the first screen/)
   }
   assert.equal(await verdict(page(`${H1}<figure style="display:none"><figcaption>旧</figcaption>${SVG}</figure>`
     + `<figure class="side"><figcaption>旧</figcaption>${SVG}</figure>${FIG}`, { head })), '')
@@ -110,7 +110,7 @@ test('prose counts what is open: open folds in full, closed ones by their summar
     }
   }
   assert.match(await at(`<details><summary>${'摘要很长'.repeat(40)}</summary>x</details>`), /unfolded prose/)
-  assert.match(await verdict(page(`${H1}<p>${'先读这一段背景说明。'.repeat(12)}</p>${FIG}`)), /words come before the first figure/)
+  assert.match(await verdict(page(`${H1}<p>${'先读这一段背景说明。'.repeat(12)}</p>${FIG}`)), /words come before the first subject/)
 })
 
 // ---- figures and kit components ----
@@ -139,4 +139,27 @@ test('a page that scrolls sideways is refused at phone width', async (t) => {
   assert.match(await verdict(page(`${H1}${FIG}<div style="width:900px">宽</div>`)), /phone 390×844: the page scrolls sideways/)
   // On an `ask` page the bridge's own requests are not the page's.
   assert.equal(await verdict(page(`${H1}${FIG}${FORM}<script>fetch('/state').catch(()=>{})</script>`), { bridge: true }), '')
+})
+
+test('visible data and section budget are checked independently of subject type', async (t) => {
+  if (missing) return t.skip(missing)
+  const table = (content) => '<table><tr><td>' + content + '</td></tr></table>'
+  const at = (html) => checkInBrowser(inlineKit(page(H1 + html)), { bridge: true, expectSubject: true })
+  for (const bad of ['<table><tr><th>只有表头</th></tr></table>', '<ul><li hidden>x</li></ul>']) {
+    assert.match((await at(bad)).looks.join(' '), /no main subject is visible/)
+  }
+  const accepted = await at('<p>' + '字'.repeat(80) + '</p>' + table('字'.repeat(40)))
+  assert.deepEqual(accepted.looks, [])
+  for (const [first] of Object.values(accepted.sectionBudgets)) {
+    assert.equal(first.used, 120)
+    assert.equal(first.remaining, 0)
+  }
+  const refused = await at('<p>' + '字'.repeat(81) + '</p>' + table('字'.repeat(40)))
+  assert.match(refused.looks.join(' '), /81 words come before/)
+  assert.match(refused.looks.join(' '), /121 words of unfolded prose/)
+  const comparison = '<figure><figcaption>示例</figcaption><mp-compare><mp-side><p>已有</p></mp-side></mp-compare>'
+    + '<mp-cases><p>' + '图'.repeat(121) + '</p></mp-cases></figure>'
+  const measured = await at('<ul><li>变化</li></ul>' + comparison)
+  assert.deepEqual(measured.looks, [])
+  for (const [first] of Object.values(measured.sectionBudgets)) assert.equal(first.used, 4)
 })

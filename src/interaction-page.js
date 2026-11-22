@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { checkVisual } from './page-visual.js'
 import { inlineKit } from './page-kit.js'
 
 // The contract between a page and this CLI, in one file: what a page must
@@ -151,14 +152,9 @@ export function checkPage(html) {
   if (!/data-mp-receipt/.test(text)) {
     warnings.push('no `[data-mp-receipt]` element; the bridge will append a fixed banner instead of placing the receipt')
   }
-  const { words, drawn } = prose(text)
-  if (words > PROSE_LIMIT && !drawn) {
-    warnings.push(
-      `this page is about ${words} words of prose with nothing drawn (no \`<svg>\`, no \`<figure>\`). `
-      + 'A page exists to show what a chat cannot say: draw the comparison, the order, the before and '
-      + 'after, and cut the paragraphs down to a line each. Paragraphs in a nicer font are still a wall '
-      + 'of text, and the user has to read them on a phone',
-    )
+  const { words } = prose(text)
+  if (words > PROSE_LIMIT && !checkVisual(html).subject) {
+    warnings.push(`no main subject for ${words} words of prose: show the answer with a figure, table or short list`)
   }
 
   return { ok: problems.length === 0, problems, warnings, bytes }

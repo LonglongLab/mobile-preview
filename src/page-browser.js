@@ -101,10 +101,21 @@ function measure([subjectSel, answersSel]) {
     return first ? { el: first, ok: false } : null
   }
   const heading = pick('h1', (el) => el.innerText.trim() ? [el] : [])
-  const subject = pick(subjectSel, (el) => {
-    if (!el.matches('table, ul, ol')) return [el]
+  const hasControl = (cell) => [...cell.querySelectorAll('input:not([type="hidden"]), select, textarea, button')].some(rendered)
+  const dataItems = (el) => {
     const cells = el.querySelectorAll(el.matches('table') ? 'td' : 'li')
-    return [...cells].filter((cell) => cell.innerText.trim() && rendered(cell))
+    return [...cells].filter((cell) => rendered(cell) && (
+      cell.innerText.trim()
+      || (el.matches('table') && hasControl(cell) && cell.closest('tr')?.innerText.trim())
+    ))
+  }
+  const subject = pick(subjectSel, (el) => {
+    if (el.matches('table, ul, ol')) return dataItems(el)
+    if (el.matches('figure')) {
+      const body = [...el.children].filter((c) => c.tagName !== 'FIGCAPTION')
+      if (body.length && body.every((c) => c.matches('table, ul, ol'))) return body.flatMap(dataItems)
+    }
+    return [el]
   })
 
   const own = (el, sel) => [...el.querySelectorAll(sel)].find((c) => c.closest('figure') === el) || null
@@ -130,23 +141,53 @@ function measure([subjectSel, answersSel]) {
   const badBar = [...document.querySelectorAll('mp-bar')].some((b) => !b.hasAttribute('value'))
 
   // Graph labels have their own rules. Comparisons, native tables and lists
-  // contain ordinary prose, including inside a figure.
-  const excluded = 'h1, figcaption, svg, mp-flow, mp-bars, mp-ratio, mp-cases, script, style, template, noscript'
-  const sections = [{ heading: null, text: '' }]
-  let before = ''
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
-  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (n.nodeType === 1) {
-      if ((n.tagName === 'SECTION' || n.tagName === 'H2') && !n.closest(excluded) && rendered(n)) {
-        sections.push({ heading: n.tagName === 'H2' ? n.innerText : null, text: '' })
-      }
-      continue
+  // contain ordinary prose, including inside a figure or <mp-cases>.
+  const excluded = 'h1, figcaption, svg, mp-flow, mp-bars, mp-ratio, script, style, template, noscript'
+  const sections = []
+  let current = null
+  const ensureSection = () => {
+    if (!current) {
+      current = { heading: null, text: '' }
+      sections.push(current)
     }
-    const p = n.parentElement
-    if (!p || p.closest(excluded) || !rendered(p)) continue
-    sections[sections.length - 1].text += ` ${n.data}`
-    if (subject && subject.ok && (subject.el.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_PRECEDING)) before += ` ${n.data}`
+    return current
   }
+  let before = ''
+  const appendText = (node, text) => {
+    if (!text.trim()) return
+    ensureSection().text += ` ${text}`
+    if (subject && subject.ok && (subject.el.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING)) {
+      before += ` ${text}`
+    }
+  }
+  const walk = (node) => {
+    if (node.nodeType === 3) {
+      appendText(node, node.data)
+      return
+    }
+    if (node.nodeType !== 1 || node.matches(excluded) || !rendered(node)) return
+    if (node.tagName === 'DETAILS' && !node.open) {
+      const summary = node.querySelector(':scope > summary')
+      if (summary) walk(summary)
+      return
+    }
+    if (node.tagName === 'SECTION') {
+      current = null
+      for (const child of node.childNodes) walk(child)
+      current = null
+      return
+    }
+    if (node.tagName === 'H2') {
+      current = { heading: node.innerText, text: '' }
+      sections.push(current)
+    } else if (node.tagName === 'MP-SIDE') {
+      const label = node.getAttribute('label')
+      if (label) appendText(node, label)
+    }
+    for (const child of node.childNodes) walk(child)
+  }
+  walk(document.body)
+  if (!sections.length) sections.push({ heading: null, text: '' })
 
   return {
     vh,
@@ -190,7 +231,7 @@ function judge(m, vp, expectSubject, looks, warnings) {
       + (m.wide.length ? ` (${m.wide.join(', ')})` : '') + '; let it wrap or shrink instead of fixing a width')
   }
   if (!m.heading) {
-    looks.push(`${vp}: no \`<h1>\` is visible when the page opens — hidden, folded, in a \`<template>\`, or never rendered; `
+    looks.push(`${vp}: no \`<h1>\` is visible when the page opens — empty, hidden, folded, in a \`<template>\`, or never rendered; `
       + 'the conclusion has to be on the first screen')
   } else if (!m.heading.ok) {
     looks.push(`${vp}: the \`<h1>\` is rendered ${where(m.heading.box, m.vw, m.vh)}, not on the first screen; the conclusion opens the page`)
@@ -246,8 +287,8 @@ function judge(m, vp, expectSubject, looks, warnings) {
   }
   return budgets
 }
-// `expectSubject`: the source draws something, so a rendered page with no
-// visible figure lost it on the way. `bridge`: the page is the `ask` version,
+// `expectSubject`: the source has a subject candidate, so a rendered page with no
+// visible subject lost it on the way. `bridge`: the page is the `ask` version,
 // whose injected bridge talks to /state, /draft and /submit.
 export async function checkInBrowser(html, {
   timeoutMs = 20_000, expectSubject = false, bridge = false, filename = 'report.html',

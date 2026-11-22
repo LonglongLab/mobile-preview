@@ -8,7 +8,7 @@ description: 'Use for local-app previews/screenshots in remote or phone sessions
 Keep the current task, project instructions, technology stack and UI conventions.
 This plugin changes delivery only; it does not authorize new work, a redesign,
 another framework, or a cross-project change. Use the project's existing app and
-design system for previews. The diagram-led style below is for standalone
+design system for previews. The concise page style below is for standalone
 explanations, not a replacement for the project's product UI. Load only the
 workflow needed now; do not repeat these instructions in ordinary replies.
 
@@ -322,9 +322,9 @@ and for a browser pane the user can see. That one works only on this machine; th
 If you cannot make the page — no shell, no way to write a file, `mp` missing —
 say so in one line and stop looking for a way round it. Then answer in the chat
 the way the page would have: three or four lines, one per option, with what it
-costs and what you would pick, and offer the detail on request. The full
-comparison as tables and paragraphs is exactly the wall the page was meant to
-avoid; not having the page does not make it any easier to read on a phone.
+costs and what you would pick, and offer the detail on request. A chat wall
+of sprawling tables and paragraphs is what the page was meant to avoid; not
+having the page does not make it any easier to read on a phone.
 
 ### Writing the page
 
@@ -333,7 +333,7 @@ built and checked by `mp html build`. Keep straightforward answers in chat.
 
 Open with a conclusion or decision (h1, at most 40 units). Use a short list for changes, a compact table for comparable options, or a figure for relationships. Put the decisive costs, exceptions and unknowns beside the relevant item. For a Markdown preview, read the current source and faithfully condense it; preserve numbers, negation, limits, pending decisions and the author's position. Keep the source intact and use its project-relative path as text when needed. Chat input can go directly to a temporary page.
 
-Keep at most 80 units before the main subject and 120 units of visible text per section (CJK characters and whitespace-delimited words). Table headings, cells, list items and descriptions inside figure/mp-side share that section budget. Count visible text once. Exclude h1, figcaption, SVG and the full mp-flow, mp-bars, mp-ratio and mp-cases subtrees. A closed disclosure contributes its summary. Favor up to four columns, six data rows and five list items as writing guidance. Check the first screen at phone and desktop widths.
+Keep at most 80 units before the main subject and 120 units of visible text per section (CJK characters and whitespace-delimited words). Table headings, cells, list items, `<mp-side label>` titles and descriptions inside figure/mp-side share that section budget. Count visible text once. Exclude h1, figcaption, SVG and the full mp-flow, mp-bars and mp-ratio subtrees. A closed disclosure contributes its summary. Favor up to four columns, six data rows and five list items as writing guidance. Check the first screen at phone and desktop widths.
 
 **Write `<name>.src.html` and build it.** Link the kit in `<head>` with
 `<link rel="stylesheet" href="mp-kit.css" data-mp-kit>` (using any `<mp-…>`
@@ -361,8 +361,8 @@ the host's viewer. `ask` and `--serve` run the same checks on their own.
    写入档案.
 4. Flows branch, comparisons align before and after, numbers become charts.
    A ratio always carries its denominator.
-5. Several cases become the same small figure repeated, not a table of
-   sentences.
+5. For multi-case patterns, repeat the same small figure; when a table fits
+   better, keep cells short and comparable rather than full paragraphs.
 6. Encode state in shape or position as well as colour, never colour alone.
 7. At most 6 main nodes per figure; split or layer the rest. A node is a label
    (≤ 12 字); the reason goes on the edge or in the case note.
@@ -370,9 +370,14 @@ the host's viewer. `ask` and `--serve` run the same checks on their own.
    观察, 推断 or 示例. Unfolded prose stays under 120 字 per section.
 9. Add interaction only when a click changes the outcome or reveals why.
 
-**Words.** Conclusion first; headings state the takeaway, not the topic; one
-idea per sentence; one term per concept. If a claim needs three sentences,
-the figure is wrong — redraw it rather than lengthen the caption.
+**Words & layout hierarchy (cut decision cost, not just word count).**
+
+- **Inverted pyramid, zero repetition:** One conclusion (`<h1>`), then 1–2 primary views ordered by decision weight, then folded `<mp-evidence>`. Never repeat the same facts across a table, a comparison box and a summary.
+- **Outcomes over jargon:** State user impact, cost, risk and exceptions in plain language in the main view. Keep filenames, symbol names and raw specs inside `<mp-evidence>` instead of scattering `<code>` pills across prose.
+- **Highlight the delta:** In tables and comparisons, merge shared premises into one line, put the decisive row first, and emphasise only the decisive difference with `<strong>` or `<mark>`.
+- **Visual hierarchy over uniform text:** Anchor each item with a bold 3–6 word phrase or prominent metric followed by muted supporting text — never let headings, labels and explanations shout at the same weight.
+- **High data-ink ratio:** Do not stack a redundant `<h2>` directly over a `<figure><figcaption>` that makes the same claim, and avoid nested bordered boxes where whitespace or subtle surface contrast already separates groups.
+- **One idea per sentence; one term per concept.** If a figure's claim needs three sentences, rework the figure or split the claim rather than lengthen the caption.
 
 **Anti-patterns.** A long reply moved into a page; a first screen of title and
 introduction; boxes of text joined by arrows where the geometry says nothing;

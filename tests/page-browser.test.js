@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { inlineKit } from '../src/page-kit.js'
-import { checkInBrowser } from '../src/page-browser.js'
+import { VIEWPORTS, checkInBrowser } from '../src/page-browser.js'
 import { FIG, FORM, SVG, browserMissing, dataUri, page, png, workspace } from './page-helpers.js'
 
 const ws = workspace('rules')
@@ -71,7 +71,7 @@ test('a figure folded away, removed by a script, or moved off screen is refused;
 test('an h1 in a template, hidden, folded, hidden by CSS or off screen is refused at both sizes', async (t) => {
   if (missing) return t.skip(missing)
   const head = '<style>html,body{overflow-x:hidden}.gone{display:none}.up{position:relative;top:-300px}.side{position:relative;left:3000px}</style>'
-  for (const h of ['<template><h1>结论</h1></template>', '<h1 hidden>结论</h1>', '<details><summary>看</summary><h1>结论</h1></details>',
+  for (const h of ['<template><h1>结论</h1></template>', '<h1>   </h1>', '<h1 hidden>结论</h1>', '<details><summary>看</summary><h1>结论</h1></details>',
     '<h1 class="gone">结论</h1>']) {
     const v = await verdict(page(`${h}${FIG}`, { head }))
     assert.match(v, /phone 390×844: no `<h1>` is visible/, h)
@@ -110,6 +110,7 @@ test('prose counts what is open: open folds in full, closed ones by their summar
     }
   }
   assert.match(await at(`<details><summary>${'摘要很长'.repeat(40)}</summary>x</details>`), /unfolded prose/)
+  assert.equal(await at(`<details><summary>细节</summary>${'隐藏的直接文本'.repeat(30)}</details>`), '')
   assert.match(await verdict(page(`${H1}<p>${'先读这一段背景说明。'.repeat(12)}</p>${FIG}`)), /words come before the first subject/)
 })
 
@@ -144,22 +145,67 @@ test('a page that scrolls sideways is refused at phone width', async (t) => {
 test('visible data and section budget are checked independently of subject type', async (t) => {
   if (missing) return t.skip(missing)
   const table = (content) => '<table><tr><td>' + content + '</td></tr></table>'
-  const at = (html) => checkInBrowser(inlineKit(page(H1 + html)), { bridge: true, expectSubject: true })
-  for (const bad of ['<table><tr><th>只有表头</th></tr></table>', '<ul><li hidden>x</li></ul>']) {
-    assert.match((await at(bad)).looks.join(' '), /no main subject is visible/)
+  const at = (html, opts = {}) => checkInBrowser(inlineKit(page(H1 + html, opts)), { bridge: true, expectSubject: true })
+  const budgetsOf = (res) => VIEWPORTS.map(({ name }) => {
+    assert.ok(Array.isArray(res.sectionBudgets[name]) && res.sectionBudgets[name].length > 0, `missing budgets for ${name}`)
+    return res.sectionBudgets[name]
+  })
+
+  for (const bad of [
+    '<table><tr><th>只有表头</th></tr></table>',
+    '<table><tr><td></td></tr></table>',
+    '<table><tr><td><input type="radio" name="d" value="a"></td></tr></table>',
+    '<figure><figcaption>空表</figcaption><table><tr><th>只有表头</th></tr></table></figure>',
+    '<ul><li hidden>x</li></ul>',
+    '<ul><li>   </li></ul>',
+  ]) {
+    assert.match((await at(bad)).looks.join(' '), /no main subject is visible/, bad)
   }
+
+  // Row-header decision table with a control cell, hidden/empty candidate before a good one,
+  // and a table over the writing-guidance row/column count still pass within budget.
+  assert.deepEqual((await at('<table><tr><th scope="row">方案 A</th><td><input type="radio" name="d" value="a"></td></tr></table>')).looks, [])
+  assert.deepEqual((await at('<table hidden><tr><td>旧</td></tr></table><table><tr><th>空</th></tr></table>' + table('有效'))).looks, [])
+  const denseRows = Array.from({ length: 7 }, (_, i) => `<tr><td>${i}</td><td>a</td><td>b</td><td>c</td><td>d</td></tr>`).join('')
+  assert.deepEqual((await at(`<table>${denseRows}</table>`)).looks, [])
+
+  // Removed by script, or table header on screen while its first data cell is below the fold.
+  assert.match((await at(table('值') + '<script>document.querySelector("table").remove()</script>')).looks.join(' '),
+    /none is left once its scripts have run/)
+  const tallHead = '<table><thead><tr><th style="height:900px">表头</th></tr></thead><tbody><tr><td>数据</td></tr></tbody></table>'
+  assert.match((await at(tallHead)).looks.join(' '), /first visible subject is .*not on the first screen/)
+
+  // Exact 80/120 boundary and isolated before-subject vs section-budget failures.
   const accepted = await at('<p>' + '字'.repeat(80) + '</p>' + table('字'.repeat(40)))
   assert.deepEqual(accepted.looks, [])
-  for (const [first] of Object.values(accepted.sectionBudgets)) {
+  for (const [first] of budgetsOf(accepted)) {
     assert.equal(first.used, 120)
     assert.equal(first.remaining, 0)
   }
-  const refused = await at('<p>' + '字'.repeat(81) + '</p>' + table('字'.repeat(40)))
-  assert.match(refused.looks.join(' '), /81 words come before/)
-  assert.match(refused.looks.join(' '), /121 words of unfolded prose/)
-  const comparison = '<figure><figcaption>示例</figcaption><mp-compare><mp-side><p>已有</p></mp-side></mp-compare>'
-    + '<mp-cases><p>' + '图'.repeat(121) + '</p></mp-cases></figure>'
+  const tooLongLead = await at('<p>' + '字'.repeat(81) + '</p>' + table('字'.repeat(30)))
+  assert.match(tooLongLead.looks.join(' '), /81 words come before/)
+  assert.doesNotMatch(tooLongLead.looks.join(' '), /unfolded prose/)
+
+  const tooLongSection = await at(table('字'.repeat(121)))
+  assert.doesNotMatch(tooLongSection.looks.join(' '), /words come before/)
+  assert.match(tooLongSection.looks.join(' '), /121 words of unfolded prose/)
+
+  // mp-side labels and body prose share the budget; mp-ratio inside mp-cases stays excluded,
+  // while raw prose inside mp-cases is still counted.
+  const comparison = '<figure><figcaption>示例</figcaption><mp-compare><mp-side label="之前"><p>已有</p></mp-side></mp-compare>'
+    + '<mp-cases><mp-ratio n="4" of="9" label="首轮直接保存" note="改动前"></mp-ratio></mp-cases></figure>'
   const measured = await at('<ul><li>变化</li></ul>' + comparison)
   assert.deepEqual(measured.looks, [])
-  for (const [first] of Object.values(measured.sectionBudgets)) assert.equal(first.used, 4)
+  for (const [first] of budgetsOf(measured)) assert.equal(first.used, 6)
+
+  const casesProse = await at('<figure><figcaption>卡片</figcaption><mp-cases><p>' + '图'.repeat(121) + '</p></mp-cases></figure>')
+  assert.match(casesProse.looks.join(' '), /121 words of unfolded prose/)
+
+  // <section><h2> does not emit a phantom empty section, and trailing siblings after </section> stay separate.
+  const structured = await at(table('变化') + '<section><h2>决定</h2><p>选项</p></section><mp-evidence kind="示例" title="样例"><p>折叠</p></mp-evidence>')
+  assert.deepEqual(structured.looks, [])
+  for (const sections of budgetsOf(structured)) {
+    assert.equal(sections.length, 3)
+    assert.deepEqual(sections.map((s) => [s.heading, s.used]), [[null, 2], ['决定', 4], [null, 4]])
+  }
 })

@@ -8,7 +8,7 @@ description: 'Use for local-app previews/screenshots in remote or phone sessions
 Keep the current task, project instructions, technology stack and UI conventions.
 This plugin changes delivery only; it does not authorize new work, a redesign,
 another framework, or a cross-project change. Use the project's existing app and
-design system for previews. The diagram-led style below is for standalone
+design system for previews. The concise page style below is for standalone
 explanations, not a replacement for the project's product UI. Load only the
 workflow needed now; do not repeat these instructions in ordinary replies.
 
@@ -87,8 +87,8 @@ the layout. For your own look, or a browser pane on this machine, use the second
 If you cannot make the page — no shell, no way to write a file, `mp` missing —
 say so in one line and stop looking for a way round it. Then answer in the chat
 the way the page would have: three or four lines, one per option, with what it
-costs and what you would pick, and offer the detail on request. Tables and
-paragraphs are the wall the page was meant to avoid, page or no page.
+costs and what you would pick, and offer the detail on request. Long paragraphs
+and sprawling tables are the wall the page was meant to avoid, page or no page.
 
 The page is checked before the link is issued: one file under 300 KB, **no
 external resources at all** (no CDN, no web font, so no React or Babel), no
@@ -107,7 +107,9 @@ pixel widths.
 
 Open with a conclusion or decision (h1, at most 40 units). Use a short list for changes, a compact table for comparable options, or a figure for relationships. Put the decisive costs, exceptions and unknowns beside the relevant item. For a Markdown preview, read the current source and faithfully condense it; preserve numbers, negation, limits, pending decisions and the author's position. Keep the source intact and use its project-relative path as text when needed. Chat input can go directly to a temporary page.
 
-Keep at most 80 units before the main subject and 120 units of visible text per section (CJK characters and whitespace-delimited words). Table headings, cells, list items and descriptions inside figure/mp-side share that section budget. Count visible text once. Exclude h1, figcaption, SVG and the full mp-flow, mp-bars, mp-ratio and mp-cases subtrees. A closed disclosure contributes its summary. Favor up to four columns, six data rows and five list items as writing guidance. Check the first screen at phone and desktop widths.
+Keep at most 80 units before the main subject and 120 units of visible text per section (CJK characters and whitespace-delimited words). Table headings, cells, list items, `<mp-side label>` titles and descriptions inside figure/mp-side share that section budget. Count visible text once. Exclude h1, figcaption, SVG and the full mp-flow, mp-bars and mp-ratio subtrees. A closed disclosure contributes its summary. Favor up to four columns, six data rows and five list items as writing guidance. Check the first screen at phone and desktop widths.
+
+**Structure for scanning and low decision cost.** Follow an inverted pyramid with zero repetition across blocks: conclusion first, 1–2 non-overlapping primary views ordered by decision weight, and details folded into `<details>` / `<mp-evidence>`. Write outcomes, costs and exceptions in plain language instead of scattering code identifiers across prose. Merge shared premises into one line and highlight only the decisive differences with `<strong>` or `<mark>`. Pair bold 3–6 word anchors or prominent numbers with muted explanations, and avoid redundant stacked headings or nested bordered boxes where whitespace separates groups.
 
 **Use interaction to reveal consequences.** When useful, let meaningful inputs
 or steps change an outcome derived from evidence or stated assumptions. Show

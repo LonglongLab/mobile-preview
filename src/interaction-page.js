@@ -78,9 +78,6 @@ export function prose(html) {
   const latin = text.replace(CJK_CHAR, ' ').split(/\s+/).filter(Boolean).length
   return {
     words: cjk + latin,
-    // `<figure>` is how a diagram drawn in HTML and CSS says it is one; inline
-    // SVG says it by being one.
-    drawn: /<svg\b/i.test(String(html ?? '')) || /<figure\b/i.test(String(html ?? '')),
   }
 }
 

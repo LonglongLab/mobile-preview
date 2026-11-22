@@ -328,44 +328,98 @@ avoid; not having the page does not make it any easier to read on a phone.
 
 ### Writing the page
 
-One self-contained HTML file. Follow the eli5 presentation preference below;
-the CLI requirements still apply.
+Decision pages and HTML reports are written the same way: one source file,
+built and checked by `mp html build`, drawn rather than written out.
 
-**Default to the eli5 visual explainer style.** Use the `eli5` skill when
-available: big pictures, few words, understandable without prior knowledge.
-Do not select `baoyu-design` for mobile-preview reports unless the user
-explicitly requests it. This is a presentation preference, not permission to
-remove facts or uncertainty.
+**First decide whether to draw at all.** Say in one sentence what the reader
+will see at a glance on the page — the branches a request can take, the
+before and after, the numbers side by side. If you cannot, the content
+belongs in chat. Never move a long reply into a page; that is the failure
+this section exists to prevent.
 
-Build a few visual panels, each answering one question with a diagram and short
-labels. Use timelines for timing and bounded regions with arrows for access
-boundaries. Keep the key risk beside the relevant visual; put supporting prose
-and sources in `<details>`. Avoid repeated text-card grids, long introductions,
-and the same generic report template on every topic. Choose composition and
-colour to clarify this topic, rather than decorating paragraphs.
+**Write `<name>.src.html` and build it.** Link the kit in `<head>` with
+`<link rel="stylesheet" href="mp-kit.css" data-mp-kit>` (using any `<mp-…>`
+element also pulls it in). Then:
 
-**Explain with big pictures and few words.** Identify what the reader needs
-to understand or judge. Explain for someone new to the topic, while respecting
-any expertise already stated in context.
+```powershell
+mp.cmd html build .\decide.src.html
+```
 
-**Let the main picture carry the explanation.** Show the change, relationship,
-sequence, comparison or mechanism itself. Use short labels and a brief
-conclusion. Text cards and decorative graphics do not replace an explanation.
-Draw with HTML/CSS or inline SVG; mark a CSS-drawn diagram with `<figure>`.
+It inlines the kit, opens the page in Chromium at 390×844 and 1280×800,
+checks the rules below on what is actually rendered, and writes
+`decide.html` only when no `✗` remains. Without Chromium only the structure
+is checked, and it says so. Fix each `✗` with a small edit to the source and
+build again — do not rewrite the page. Hand over the built file: `mp
+interaction ask --html .\decide.html`, `mp start --serve .\report.html`, or
+the host's viewer. `ask` and `--serve` run the same checks on their own.
 
-**Use interaction to reveal consequences.** When useful, let meaningful inputs
-or steps change an outcome derived from evidence or stated assumptions. Show
-it beside the control. Keep decision-critical costs, conditions and unknowns
-near the related picture or choice; fold optional sources and depth into
-`<details>`. Preserve facts and uncertainty. Exploring is not approving.
+**Figure rules.**
 
-**Review the rendered explanation.** Capture at phone size and try its controls.
-Can the reader understand the key relationship, locate what could change the
-judgment, and give precise feedback? Review visual hierarchy and readable
-labels. A short word count, a visual tag or an absent CLI warning is not proof
-of understanding. Rewrite the picture and necessary wording when it does not
-explain the issue. Plain text or a form is enough when there is no useful
-visual relationship to show.
+1. One claim per figure: each figure is a `<figure>` whose `<figcaption>` states
+   the claim in one sentence (≤ 40 字).
+2. The first screen is the answer: an `<h1>` that states the conclusion (≤ 40
+   字), then the main figure. When the reader must decide, say so up there.
+3. Draw the mechanism, not its name. Every arrow gets a verb: 放行, 转人工,
+   写入档案.
+4. Flows branch, comparisons align before and after, numbers become charts.
+   A ratio always carries its denominator.
+5. Several cases become the same small figure repeated, not a table of
+   sentences.
+6. Encode state in shape or position as well as colour, never colour alone.
+7. At most 6 main nodes per figure; split or layer the rest. A node is a label
+   (≤ 12 字); the reason goes on the edge or in the case note.
+8. Evidence and long explanations are folded into `<mp-evidence>`, tagged
+   观察, 推断 or 示例. Unfolded prose stays under 120 字 per section.
+9. Add interaction only when a click changes the outcome or reveals why.
+
+**Words.** Conclusion first; headings state the takeaway, not the topic; one
+idea per sentence; one term per concept. If a claim needs three sentences,
+the figure is wrong — redraw it rather than lengthen the caption.
+
+**Anti-patterns.** A long reply moved into a page; a first screen of title and
+introduction; boxes of text joined by arrows where the geometry says nothing;
+a dashboard of cards with no question; reasons crammed into node labels.
+
+**The kit.** Use these where they fit; draw anything else as inline SVG with
+the same `var(--mp-…)` colours. Tones are `ok`, `ask`, `ai`, `stop`, each with
+its own border shape as well as colour.
+
+```html
+<figure>
+  <figcaption>每次申请走四条路之一，只有拿不准才找你</figcaption>
+  <mp-flow>
+    <mp-node id="req">申请用密钥</mp-node>
+    <mp-node id="rule" from="req" verb="命中规则" tone="ok">直接放行</mp-node>
+    <mp-node id="ai" from="req" verb="新用法" tone="ai">AI 判断</mp-node>
+    <mp-node id="you" from="ai" verb="拿不准" tone="ask">请你确认</mp-node>
+    <mp-node id="stop" from="req" verb="超范围" tone="stop">拦截</mp-node>
+    <mp-case path="req rule" note="已授权的上传动作">测试桶</mp-case>
+    <mp-case path="req ai you" note="用途说不清，转给你">未知文件</mp-case>
+  </mp-flow>
+</figure>
+<figure>
+  <figcaption>当前职位进档案，未来计划留原话</figcaption>
+  <mp-compare>
+    <mp-side label="预期" tone="ok">职位：剪辑师</mp-side>
+    <mp-side label="实际" tone="stop">职位：<mark>空</mark></mp-side>
+  </mp-compare>
+</figure>
+<figure>
+  <figcaption>首轮只保存了不到一半</figcaption>
+  <mp-ratio n="4" of="9" label="首轮直接保存" note="小样本"></mp-ratio>
+  <mp-bars><mp-bar value="12" max="12" unit="/12">同批回放</mp-bar></mp-bars>
+</figure>
+<mp-evidence kind="观察" title="测试数据">…</mp-evidence>
+```
+
+`<mp-cases>` lays out small multiples. `<mp-flow autoplay>` lights up its
+first case on load.
+
+**Review the rendered page.** A passing build is the floor, not proof of
+understanding. Look at it at phone width and try its controls (a decision page on the
+`127.0.0.1` link `ask` prints, a report as the built file): can
+the reader say what happened and where they have to decide from the figures
+alone, with the evidence folded? If not, redraw the figure.
 
 **Written for a phone, opened just as often on a laptop.** Design for 390 px
 and leave the desktop to the injected base stylesheet: it caps `<body>` at
@@ -387,6 +441,10 @@ sizes.
   image, and no `https:` inside CSS. The page is served under
   `default-src 'none'` over a tunnel; anything fetched fails closed. That rules
   out React and Babel, which only load from a CDN — write plain HTML, CSS and JS.
+- No file beside the page either: `<img src="./chart.png">` or CSS
+  `url(bg.png)` never reaches the phone. Put an image in as a `data:` URI or
+  draw it as inline SVG. `mp html build` and `ask` open the page in Chromium
+  and refuse every request it makes, by its URL.
 - No `<script type="module">`, no `<form action>`, no `<base href>`.
 - Do not define `window.MP` or `window.MP_REQUEST`; both are injected.
 
@@ -490,22 +548,21 @@ A switch the user flips, for every session on this machine: `mp html on`,
 `mp html off`, `mp html status`. Off by default. Run it when they ask for it —
 "复杂的回复用网页给我", "以后长回答都出 HTML" — and never on your own.
 
-While it is on, a reply that would run to many screens, or carry tables,
-several sections or a comparison, is written as one self-contained HTML file
-instead (inline CSS, no external resources, in the system temp directory).
-Apply the page-writing guidance above. Reorganise around the reader's
-question: use a main picture and short labels to explain what matters, with
-supporting depth on demand. Do not transfer every paragraph into styled cards.
-A report need not ask for a decision. Then:
+While it is on, a reply whose answer reads better as a picture than as chat
+— branches, a comparison, numbers, a sequence — is drawn as a page instead,
+following *Writing the page* above: `<name>.src.html` in the system temp
+directory, built with `mp html build`. Length alone is not the reason; a long
+reply with nothing to draw stays in chat, shortened. A report need not ask
+for a decision. Then:
 
 - At this computer: show it with the host's own way of rendering an HTML file
   if it has one (a send-file tool with a render display), otherwise give its
   absolute path as a link.
-- Confirmed remote: `mp start --serve <dir>` and hand over the preview URL
+- Confirmed remote: `mp start --serve <built file>` and hand over the preview URL
   as a bare line. If the mode is unknown, ask the device question only now,
   before delivering the prepared page.
 
-End the turn with two or three lines and the link, not the full reply again.
+End the turn with one line of conclusion and the link, not the reply again.
 Short answers, code the user will copy, and logs stay in the chat. A decision
 the user has to make is still an `mp interaction ask` page, not a report.
 

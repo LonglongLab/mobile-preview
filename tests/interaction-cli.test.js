@@ -25,7 +25,7 @@ const NODE = process.execPath
 
 const PAGE = `<!doctype html>
 <html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-<body data-mp-form><h1>先做哪件</h1><input name="city"><button data-mp-submit>确认</button></body></html>`
+<body data-mp-form><h1>先做哪件</h1><figure><figcaption>两件事</figcaption><svg viewBox="0 0 2 1"></svg></figure><input name="city"><button data-mp-submit>确认</button></body></html>`
 
 function pageFile(name, html = PAGE) {
   const f = join(dir, name)

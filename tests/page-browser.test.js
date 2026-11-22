@@ -1,0 +1,142 @@
+// The page rules as Chromium judges them, on the real DOM of the delivered
+// HTML. Collected from every review round: each case below once slipped
+// through, or was refused wrongly, when the rules were read off the source.
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { inlineKit } from '../src/page-kit.js'
+import { checkInBrowser } from '../src/page-browser.js'
+import { FIG, FORM, SVG, browserMissing, dataUri, page, png, workspace } from './page-helpers.js'
+
+const ws = workspace('rules')
+after(ws.cleanup)
+let missing = null
+before(async () => { missing = await browserMissing() })
+
+// Everything the check says about a page, in one string.
+async function verdict(html, opts = {}) {
+  const r = await checkInBrowser(inlineKit(html), { expectFigure: true, ...opts })
+  return [...r.problems, ...r.looks].join(' | ')
+}
+const H1 = '<h1>只有拿不准的才问你</h1>'
+// ---- resources: whatever the page really requests, and nothing else ----
+
+test('every request the page makes is refused by its URL, with scripts on and off', async (t) => {
+  if (missing) return t.skip(missing)
+  const cases = [
+    ['<img src="data:image/png;base64,iVBORw0KGgo=" srcset="https://cdn.example/a@2x.png 2x" alt="">', /found: https:\/\/cdn\.example\/a@2x\.png/],
+    ['<svg viewBox="0 0 10 10"><image href="https://cdn.example/b.png" width="10" height="10"/></svg>', /found: https:\/\/cdn\.example\/b\.png/],
+    ['<svg viewBox="0 0 10 10"><script href="https://cdn.example/c.js"/></svg>', /found: https:\/\/cdn\.example\/c\.js/],
+    ['<svg viewBox="0 0 10 10"><script xlink:href="https://cdn.example/d.js"></script></svg>', /found: https:\/\/cdn\.example\/d\.js/],
+    ['<div style="width:9px;height:9px;background:url(&quot;https://cdn.example/e.png&quot;)"></div>', /found: https:\/\/cdn\.example\/e\.png/],
+    ['<img src="chart.png" alt="">', /the page loads `chart\.png`, a file beside it/],
+    ['<noscript><img src="fallback.png" alt=""></noscript>', /the page loads `fallback\.png`/],
+    ['<div style="width:9px;height:9px;background-image:url(&quot;plot.png&quot;)"></div>', /the page loads `plot\.png`/],
+    ['<img src="../outside/secret.png" alt="">', /the page loads `\.\.\/outside\/secret\.png`/],
+  ]
+  for (const [html, want] of cases) assert.match(await verdict(page(`${H1}${FIG}${html}`)), want, html)
+})
+
+test('URLs that load nothing are not refused: comments, script strings, CSS text, links, anchors', async (t) => {
+  if (missing) return t.skip(missing)
+  const html = page(`<h1 id="top">结论</h1>${FIG}`
+    + '<!-- <img src="https://old.example/a.png"> <img src="old.png"> -->'
+    + '<script>var t = \'<img src="https://x.example/y.png">\'</script>'
+    + '<p class="say"></p><p><a href="https://example.com/doc">文档</a> <a href="./next.html">下一页</a> <a href="#top">顶部</a></p>'
+    + `<div style="width:9px;height:9px;background:url(${dataUri(png(2, 2))})"></div>`,
+  { head: '<style>.say::after{content:"url(previous.png)"} /* .x{background:url(gone.png)} */</style>' })
+  assert.equal(await verdict(html), '')
+})
+
+// ---- the main figure: rendered, unfolded, on the first screen ----
+
+test('a figure folded away, removed by a script, or moved off screen is refused; a later good one is chosen', async (t) => {
+  if (missing) return t.skip(missing)
+  assert.match(await verdict(page(`${H1}<details><summary>看图</summary>${FIG}</details>`)), /no figure is visible/)
+  assert.match(await verdict(page(`${H1}<details><summary>看图</summary>${SVG}</details>`)), /no figure is visible/)
+  assert.equal(await verdict(page(`${H1}<details><summary>${SVG} 看图</summary><p>x</p></details>`)), '')
+  assert.match(await verdict(page(`${H1}${FIG}<script>document.querySelector('figure').remove()</script>`)),
+    /none is left once its scripts have run/)
+  const head = '<style>html,body{overflow-x:hidden}.up{position:relative;top:-400px}.side{position:relative;left:-3000px}</style>'
+  for (const cls of ['up', 'side']) {
+    const v = await verdict(page(`${H1}<figure class="${cls}"><figcaption>图</figcaption>${SVG}</figure>`, { head }))
+    assert.match(v, /phone 390×844: the first visible figure is .*not on the first screen/)
+    assert.match(v, /desktop 1280×800: the first visible figure is .*not on the first screen/)
+  }
+  assert.equal(await verdict(page(`${H1}<figure style="display:none"><figcaption>旧</figcaption>${SVG}</figure>`
+    + `<figure class="side"><figcaption>旧</figcaption>${SVG}</figure>${FIG}`, { head })), '')
+})
+
+// ---- the conclusion: the <h1> the reader sees ----
+
+test('an h1 in a template, hidden, folded, hidden by CSS or off screen is refused at both sizes', async (t) => {
+  if (missing) return t.skip(missing)
+  const head = '<style>html,body{overflow-x:hidden}.gone{display:none}.up{position:relative;top:-300px}.side{position:relative;left:3000px}</style>'
+  for (const h of ['<template><h1>结论</h1></template>', '<h1 hidden>结论</h1>', '<details><summary>看</summary><h1>结论</h1></details>',
+    '<h1 class="gone">结论</h1>']) {
+    const v = await verdict(page(`${h}${FIG}`, { head }))
+    assert.match(v, /phone 390×844: no `<h1>` is visible/, h)
+    assert.match(v, /desktop 1280×800: no `<h1>` is visible/, h)
+  }
+  for (const cls of ['up', 'side']) {
+    const v = await verdict(page(`<h1 class="${cls}">结论</h1>${FIG}`, { head }))
+    assert.match(v, /phone 390×844: the `<h1>` is rendered .*not on the first screen/)
+    assert.match(v, /desktop 1280×800: the `<h1>` is rendered .*not on the first screen/)
+  }
+})
+
+test('the h1 actually shown decides: in a caption, or after hidden and off-screen ones; its length counts', async (t) => {
+  if (missing) return t.skip(missing)
+  const long = Array.from({ length: 45 }, (_, i) => `word${i}`).join(' ')
+  const head = '<style>html,body{overflow-x:hidden}.gone{display:none}.up{position:relative;top:-300px}</style>'
+  assert.equal(await verdict(page(`<figure><figcaption><h1>只有拿不准的才问你</h1></figcaption>${SVG}</figure>`)), '')
+  assert.equal(await verdict(page(`<template><h1>旧</h1></template><h1 hidden>草稿</h1><h1 class="up">屏外</h1>`
+    + `<h1 class="gone">${long}</h1>${H1}${FIG}`, { head })), '')
+  assert.match(await verdict(page(`<h1 class="gone">短</h1><h1>${long}</h1>${FIG}`, { head })), /the visible `<h1>` is 45 words/)
+  assert.match(await verdict(page(`<figure><figcaption><h1>${long}</h1></figcaption>${SVG}</figure>`)), /the visible `<h1>` is 45 words/)
+})
+// ---- open prose: what is rendered when the page opens ----
+
+test('prose counts what is open: open folds in full, closed ones by their summary, whatever their title says', async (t) => {
+  if (missing) return t.skip(missing)
+  const at = (fold) => verdict(page(`${H1}${FIG}${fold}`))
+  for (const body of [`<p>${'word '.repeat(200)}</p>`, `<p>${'测试口径说明'.repeat(30)}</p>`]) {
+    for (const f of [`<details open><summary>细节</summary>${body}</details>`, `<details open="false"><summary>细节</summary>${body}</details>`,
+      `<mp-evidence kind="观察" title="口径" open>${body}</mp-evidence>`, `<h2>细节</h2>${body}`]) {
+      assert.match(await at(f), /words of unfolded prose/, f.slice(0, 40))
+    }
+    for (const f of [`<details title="click to open details"><summary>细节</summary>${body}</details>`,
+      `<details class="open"><summary>细节</summary>${body}</details>`, `<mp-evidence kind="观察" title="open me">${body}</mp-evidence>`]) {
+      assert.equal(await at(f), '', f.slice(0, 40))
+    }
+  }
+  assert.match(await at(`<details><summary>${'摘要很长'.repeat(40)}</summary>x</details>`), /unfolded prose/)
+  assert.match(await verdict(page(`${H1}<p>${'先读这一段背景说明。'.repeat(12)}</p>${FIG}`)), /words come before the first figure/)
+})
+
+// ---- figures and kit components ----
+
+test('captions, kit placement and component attributes', async (t) => {
+  if (missing) return t.skip(missing)
+  assert.match(await verdict(page(`${H1}<figure>${SVG}</figure>`)), /figure 1 has no `<figcaption>`/)
+  assert.match(await verdict(page(`${H1}<figure><figcaption>${'太长的图注'.repeat(10)}</figcaption>${SVG}</figure>`)), /caption is \d+ words/)
+  assert.match(await verdict(page(`${H1}${FIG}<figure><figcaption>三个</figcaption><mp-cases>`
+    + `<figure><figcaption>一</figcaption>${SVG}</figure><figure>${SVG}</figure></mp-cases></figure>`)), /figure 4 has no `<figcaption>`/)
+  assert.match(await verdict(page(`${H1}${FIG}<mp-compare><mp-side label="a">x</mp-side></mp-compare>`)), /`<mp-compare>` is not inside a `<figure>`/)
+  const flow = (nodes) => page(`${H1}<figure><figcaption>流程</figcaption><mp-flow>${nodes}</mp-flow></figure>`)
+  assert.match(await verdict(flow('<mp-node id="a">申请</mp-node><mp-node from="nope">放行</mp-node>')), /node ids that do not exist: nope/)
+  const r = await checkInBrowser(inlineKit(flow('<mp-node id="a">申请</mp-node>'
+    + Array.from({ length: 6 }, (_, i) => `<mp-node from="a">规则已经覆盖这个用途所以直接放行${i}</mp-node>`).join(''))))
+  assert.match(r.warnings.join(' '), /7 nodes/)
+  assert.match(r.warnings.join(' '), /labels over 12 words/)
+  const fig = (x) => page(`${H1}<figure><figcaption>数字</figcaption>${x}</figure>`)
+  assert.match(await verdict(fig('<mp-ratio n="4" label="首轮"></mp-ratio>')), /needs both `n` and `of`/)
+  assert.match(await verdict(fig('<mp-bars><mp-bar>回放</mp-bar></mp-bars>')), /needs a `value`/)
+  assert.equal(await verdict(fig('<mp-ratio n="4" of="9" label="首轮"></mp-ratio>')), '')
+})
+
+test('a page that scrolls sideways is refused at phone width', async (t) => {
+  if (missing) return t.skip(missing)
+  assert.match(await verdict(page(`${H1}${FIG}<div style="width:900px">宽</div>`)), /phone 390×844: the page scrolls sideways/)
+  // On an `ask` page the bridge's own requests are not the page's.
+  assert.equal(await verdict(page(`${H1}${FIG}${FORM}<script>fetch('/state').catch(()=>{})</script>`), { bridge: true }), '')
+})

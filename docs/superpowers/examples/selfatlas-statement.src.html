@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SelfAtlas 原话入档</title>
+<link rel="stylesheet" href="mp-kit.css" data-mp-kit>
+<style>
+.quote{font-size:15px;padding:8px 12px;border-left:4px solid var(--mp-rule);background:var(--mp-soft);border-radius:0 8px 8px 0;margin:0 0 12px}
+</style>
+</head>
+<body>
+<h1>当前职位应进档案，未来计划留在原话</h1>
+
+<figure>
+  <figcaption>同一句话拆成两条去向</figcaption>
+  <p class="quote">「现在是剪辑师，以后想转导演」</p>
+  <mp-flow>
+    <mp-node id="say">用户原话</mp-node>
+    <mp-node id="now" from="say" verb="写入档案" tone="ok">职位：剪辑师</mp-node>
+    <mp-node id="later" from="say" verb="留原话" tone="ask">计划：转导演</mp-node>
+  </mp-flow>
+</figure>
+
+<figure>
+  <figcaption>首轮漏存了当前职位</figcaption>
+  <mp-compare>
+    <mp-side label="预期" tone="ok">档案：职位 = 剪辑师<br>原话：保留「以后想转导演」</mp-side>
+    <mp-side label="首轮实际" tone="stop">档案：职位 = <mark>未保存</mark><br>原话：已保留</mp-side>
+  </mp-compare>
+</figure>
+
+<figure>
+  <figcaption>三组测试，各按自己的口径计数</figcaption>
+  <mp-cases>
+    <mp-ratio n="4" of="9" label="首轮直接保存" note="改动前"></mp-ratio>
+    <mp-ratio n="12" of="12" label="同批回放" tone="ok" note="同一批题"></mp-ratio>
+    <mp-ratio n="4" of="4" label="独立新题" tone="ok" note="小样本"></mp-ratio>
+  </mp-cases>
+</figure>
+
+<mp-evidence kind="观察" title="口径与限制">
+  <p>首轮 9 题是改动前的直接保存结果。回放用同一批 12 题，只说明改动对这批题有效。</p>
+  <p>独立新题只有 4 道，样本太小，不能说明整体比例。</p>
+</mp-evidence>
+<mp-evidence kind="示例" title="这页是样例">
+  <p>按方案里记录的数字重画，用来对照新画法。</p>
+</mp-evidence>
+</body>
+</html>

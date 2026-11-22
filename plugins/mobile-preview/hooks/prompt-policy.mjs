@@ -4,7 +4,9 @@ export const SCOPE = 'Follow the current task, project instructions, stack and U
 
 // Applies to every page mp hands over (decision pages and HTML reports), never
 // to the application's own UI.
-export const PAGE_STYLE = 'For mp pages (decisions and reports, not the app UI): big pictures and few words; let the main picture show the relationship, details folded away. Keep decision-critical limits visible.'
+// The figure rules themselves live in the skill; this only says they exist
+// and that `mp html build` checks them, so the hint stays one line.
+export const PAGE_STYLE = 'For mp pages (decisions and reports, not the app UI): big pictures and few words; let the main picture show the relationship, keep decision-critical limits visible; check with `mp html build`.'
 
 export function decisionReason(local = false) {
   return `Large user decision: load the mobile-preview skill if needed; use \`mp interaction ask${local ? ' --local' : ''} --purpose "<why>" --html <file>\`, share its link as a bare line (not in a code block), then \`mp interaction wait --id <id>\` and act on its JSON. `
@@ -17,8 +19,9 @@ export const PREVIEW_REASON = 'Confirmed remote user: for a page they need to op
   + SCOPE
 
 export function reportReason(remote = false) {
-  return 'HTML replies are on (`mp html on`): put this long structured reply in a self-contained temp HTML file (inline CSS, no external resources). '
+  return 'HTML replies are on (`mp html on`). Draw a temp page only if a picture reads better than chat; '
+    + 'if not worth a page, keep chat. Never move the text into a page; load the mobile-preview skill. '
     + `${PAGE_STYLE} `
-    + (remote ? 'Share the `mp start --serve <file>` URL. ' : 'Use the host HTML viewer or an absolute file link. ')
-    + `Finish with 2–3 lines and the link. If not worth a page (code/logs), keep chat. ${SCOPE}`
+    + (remote ? 'Share the `mp start --serve <built file>` URL. ' : 'Use the host HTML viewer or a file link to the built page. ')
+    + `In chat: one line of conclusion and the link. ${SCOPE}`
 }

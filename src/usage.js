@@ -100,6 +100,16 @@ export const COMMANDS = {
     summary: 'Show whether HTML replies are on',
     args: '', maxPositionals: 0, flags: {},
   },
+  'html build': {
+    summary: 'Make a page ready to hand over: inline the mp figure kit, check it, write <name>.html from <name>.src.html',
+    args: '<file>',
+    maxPositionals: 1,
+    flags: {
+      out: { value: '<file>', help: 'Where to write the built page (default: <name>.html next to <name>.src.html)' },
+      'no-browser': { help: 'Skip the phone and desktop layout check in Chromium' },
+      json: { help: 'Print one machine-readable JSON object on stdout instead of prose' },
+    },
+  },
   // The `secret` group: credentials the phone fills in and the AI may use
   // but never read. Keyed as "secret <sub>" so parseArgs and --help treat a
   // subcommand exactly like a top-level command; main() joins the two words.
@@ -235,7 +245,7 @@ export const COMMANDS = {
 // is not a group: main() uses this to decide whether a first word is one.
 export const GROUPS = {
   remote: 'remember a user-confirmed remote or local choice for this Codex session',
-  html: 'whether long, structured replies are written as an HTML page',
+  html: 'whether long, structured replies are written as an HTML page, and building one',
   secret: 'credentials the phone fills in; the AI may use them but never read them',
   interaction: 'a decision the user makes on a page; the answer comes back as JSON',
 }

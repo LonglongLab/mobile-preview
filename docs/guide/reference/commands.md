@@ -80,9 +80,12 @@ source_anchors:
 
 | 子命令 | 参数 | 默认 | 说明 |
 |---|---|---|---|
-| `html on` | 无 | 关闭 | 之后很长、带表格或多个小节的回复，AI 写成一个自包含 HTML 文件交给你，聊天里只留两三行和链接 |
+| `html on` | 无 | 关闭 | 之后图比聊天更好读的复杂回复，AI 画成一页交给你，聊天里只留一句结论和链接 |
 | `html off` | 无 | | 回复留在聊天里 |
 | `html status` | 无 | | 查看开关状态 |
+| `html build <file>` | `--out <file>` | `<name>.src.html` 生成 `<name>.html` | 把 mp 图形组件内联进页面并检查。在 Chromium 里按手机和桌面宽度检查：首屏结论和主图、图注、每节字数、横向溢出，以及页面实际发出的每个请求（data: 以外一律拒绝）。没有 Chromium 时只检查结构，并在输出中说明。有 ✗ 就不生成 |
+| | `--no-browser` | 检查 | 跳过 Chromium 检查，只检查结构 |
+| | `--json` | | 输出一个 JSON 对象 |
 
 开关对本机所有会话生效，存在 `%LOCALAPPDATA%\mobile-preview\settings.json`。打开后，新会话开头会说明这条规则；
 AI 仍把长篇写在聊天里时，`Stop` hook 会退回让它改成页面。在电脑前，页面用宿主自己的方式打开或给出文件路径；

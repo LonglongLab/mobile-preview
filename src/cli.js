@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createConnection, createServer } from 'node:net'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as state from './state.js'
 import {
@@ -15,6 +15,7 @@ import {
 } from './usage.js'
 import { LOCALHOST_HARDCODE_HINT, formatDoctor, runChecks } from './doctor.js'
 import { resolveServeTarget } from './static.js'
+import { buildPageFile } from './page-build.js'
 import { createSecretCommands } from './secret-cli.js'
 import { createInteractionCommands } from './interaction-cli.js'
 import {
@@ -557,6 +558,7 @@ async function cmdStart(args) {
   // app. Silently letting --port win would put the tunnel on whatever happens
   // to be listening there — the exact confusion --serve exists to end.
   let serve = null
+  let buildFrom = null
   if (parsed.serve !== undefined) {
     if (parsed.port !== undefined) {
       fail('--serve and --port cannot be combined: with --serve, mp starts the server itself '
@@ -567,10 +569,16 @@ async function cmdStart(args) {
         + 'static files. Point --port at the dev server instead.')
     }
     try {
-      serve = resolveServeTarget(parsed.serve)
+      serve = resolveServeTarget(String(parsed.serve))
     } catch (err) {
       fail(String(err?.message || err))
     }
+    // A page source is built and its built file served, so a report goes
+    // through the same checks whichever way it is handed over. Built later,
+    // once every argument has been accepted, and never beside the source:
+    // `report.src.html` next to a hand-written `report.html` must not cost
+    // the user that file. See servedDir.
+    if (serve.file && /\.src\.html?$/i.test(serve.file)) buildFrom = join(serve.root, serve.file)
   }
 
   const port = serve
@@ -646,6 +654,21 @@ async function cmdStart(args) {
     fail(`nothing is listening on 127.0.0.1:${port}. Start your app first.`, { port })
   }
 
+  // The last step before the daemon: everything that can refuse the command
+  // has had its say, so a build here is one that gets served. It goes into
+  // this preview's own directory, which leaves with the preview's state.
+  if (buildFrom) {
+    state.clearServed(port)
+    const out = join(state.servedDir(port), basename(buildFrom).replace(/\.src(\.html?)$/i, '$1'))
+    const r = await runBuild(buildFrom, { out })
+    note(formatBuild(r))
+    if (!r.ok) {
+      state.clearServed(port)
+      fail(`not serving ${buildFrom}: it did not build`, { problems: r.problems })
+    }
+    serve = resolveServeTarget(r.out)
+  }
+
   const galleryDir = state.galleryDir(port)
   const child = spawn(process.execPath, [
     join(HERE, 'daemon-entry.js'),
@@ -669,6 +692,7 @@ async function cmdStart(args) {
         state.clear(port)
         fail(s.error, detail)
       }
+      state.clearServed(port)
       fail(`the preview daemon exited (code ${exitCode}) before the tunnel came up`, { port })
     },
   })
@@ -897,6 +921,42 @@ function cmdHtml(args, command) {
     : 'html replies off: replies stay in the chat')
 }
 
+// Shared by `mp html build` and `mp start --serve <name>.src.html`, so the
+// two never disagree about what makes a page fit to hand over.
+export function formatBuild(r) {
+  const lines = []
+  for (const p of r.problems) lines.push(`✗ ${p}`)
+  for (const w of r.warnings) lines.push(`! ${w}`)
+  lines.push(`browser: ${r.browser}`)
+  lines.push(r.ok
+    ? `built ${r.out}`
+    : `not built: fix each ✗ in ${r.source} with a small edit and run \`mp html build\` again`)
+  return lines.join('\n')
+}
+
+async function runBuild(src, opts) {
+  try {
+    return await buildPageFile(src, opts)
+  } catch (err) {
+    if (err?.code === 'ENOENT') return fail(`${resolve(String(src))}: no such file`)
+    return fail(String(err?.message || err))
+  }
+}
+
+async function cmdHtmlBuild(args) {
+  const parsed = parseArgs(args, 'html build')
+  if (parsed.help) return console.log(renderCommandHelp('html build'))
+  const src = parsed.positionals[0]
+  if (!src) fail('`mp html build <file>` needs the page to build, e.g. `mp html build report.src.html`')
+  const r = await runBuild(src, { out: parsed.out ?? null, browser: !parsed['no-browser'] })
+  if (jsonMode) {
+    emitJson({ status: r.ok ? 'built' : 'rejected', ...r })
+  } else {
+    ;(r.ok ? console.log : console.error)(formatBuild(r))
+  }
+  if (!r.ok) process.exit(1)
+}
+
 export async function main(argv) {
   const [cmd, ...rest] = argv
 
@@ -964,6 +1024,7 @@ const groupCommands = {
     on: (args) => cmdHtml(args, 'on'),
     off: (args) => cmdHtml(args, 'off'),
     status: (args) => cmdHtml(args, 'status'),
+    build: cmdHtmlBuild,
   },
   secret: createSecretCommands(groupDeps),
   interaction: createInteractionCommands(groupDeps),

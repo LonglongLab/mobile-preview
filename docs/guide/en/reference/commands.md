@@ -84,9 +84,12 @@ expires after 30 days of inactivity.
 
 | Subcommand | Flag | Default | Meaning |
 |---|---|---|---|
-| `html on` | none | off | From now on a long reply with tables or several sections is written as one self-contained HTML file; the chat gets two or three lines and the link |
+| `html on` | none | off | From now on a complex reply that reads better as a picture than as chat is drawn as one page; the chat gets one line of conclusion and the link |
 | `html off` | none | | Replies stay in the chat |
 | `html status` | none | | Show the switch |
+| `html build <file>` | `--out <file>` | `<name>.html` from `<name>.src.html` | Inline the mp figure kit and check the page. In Chromium, at phone and desktop width: the conclusion and main figure on the first screen, captions, prose per section, sideways scrolling, and every request the page makes (anything but data: is refused). Without Chromium only the structure is checked, and the output says so. Nothing is written while any ✗ remains |
+| | `--no-browser` | checked | Skip the Chromium check; only the structure is checked |
+| | `--json` | | Print one JSON object |
 
 The switch applies to every session on this machine and lives in
 `%LOCALAPPDATA%\mobile-preview\settings.json`. While it is on, new sessions are told

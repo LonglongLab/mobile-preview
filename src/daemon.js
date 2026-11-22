@@ -68,6 +68,7 @@ export function sweepCorruptSlots() {
       if (state.read(port)) continue // parses fine — not this sweep's job
 
       rmSync(join(dir, name), { force: true })
+      state.clearServed(port)
       unreadable.push(port)
     }
   }

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { inlineKit } from './page-kit.js'
 
 // The contract between a page and this CLI, in one file: what a page must
 // satisfy to be served (checkPage), and what it may rely on once it is
@@ -29,11 +30,21 @@ export const DISPOSITIONS = ['answered', 'needs_clarification', 'declined', 'def
 // is exactly how a hand-written page tends to come out, and a check that let
 // it through would fail on the phone, silently, where the reason cannot be
 // read — which is the one thing this file exists to prevent.
+//
+// This is the quick static pass. The authoritative one is in Chromium
+// (page-browser.js), which records every request the page really makes —
+// a srcset candidate, an SVG <image href>, a CSS background — when a
+// browser is available.
 const EXTERNAL_REF = /<(script|link|img|iframe|video|audio|source|object|embed)\b[^>]*\s(?:src|href)\s*=\s*(?:["']([^"']*)["']|([^\s>"'`]+))/gi
 const EXTERNAL_URL = /^(?:https?:)?\/\//i
 // `url(//fonts…)` inherits the page's scheme and fetches just as much as
 // `url(https://fonts…)` does.
 const EXTERNAL_CSS_URL = /(?:@import\s+(?:url\()?|url\()\s*["']?(?:https?:)?\/\//i
+// Comments and script bodies fetch nothing, whatever URLs they mention; the
+// <script> tag itself, with its src, stays.
+const inert = (html) => String(html)
+  .replace(/<!--[\s\S]*?-->/g, ' ')
+  .replace(/(<script\b[^>]*>)[\s\S]*?(<\/script>)/gi, '$1$2')
 
 export function contentDigest(html) {
   return createHash('sha256').update(String(html)).digest('hex').slice(0, 16)
@@ -95,8 +106,10 @@ export function checkPage(html) {
   // phone has to this machine, and it only reaches this page — a CDN font or
   // an <img> from the web either fails closed under the CSP or leaks the fact
   // that this page was opened to a third party.
+  //
+  const scan = inert(text)
   const external = []
-  for (const m of text.matchAll(EXTERNAL_REF)) {
+  for (const m of scan.matchAll(EXTERNAL_REF)) {
     const url = m[2] ?? m[3] ?? ''
     if (EXTERNAL_URL.test(url)) external.push(url)
   }
@@ -104,7 +117,7 @@ export function checkPage(html) {
     problems.push(`external resources are not allowed, found: ${[...new Set(external)].slice(0, 5).join(', ')}. `
       + 'Inline the styles and scripts; draw diagrams with HTML/CSS or inline SVG')
   }
-  if (EXTERNAL_CSS_URL.test(text)) {
+  if (EXTERNAL_CSS_URL.test(scan)) {
     problems.push('a stylesheet fetches an external URL; inline it instead')
   }
   if (/<base\b[^>]*\shref\s*=/i.test(text)) {
@@ -887,7 +900,7 @@ html body:not([data-mp-layout="full"]){max-width:var(--mp-content-width);margin-
 // Falling back down the tree rather than to the front of the file: a <style>
 // ahead of <!doctype html> drops the page into quirks mode, which is a worse
 // layout bug than the one being fixed.
-function withBaseCss(html) {
+export function withBaseCss(html) {
   const s = String(html)
   const style = `<style data-mp-base>${BASE_CSS}</style>\n`
 
@@ -906,7 +919,7 @@ function withBaseCss(html) {
 }
 
 export function buildPage(html, request) {
-  const page = withBaseCss(html)
+  const page = withBaseCss(inlineKit(html))
   const tail = `\n<script>window.MP_REQUEST=${jsonForScript(request)}</script>\n<script>${BRIDGE_JS}</script>\n`
   const i = page.toLowerCase().lastIndexOf('</body>')
   if (i < 0) return page + tail

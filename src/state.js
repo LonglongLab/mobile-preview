@@ -384,6 +384,19 @@ export function writeInteraction(id, patch) {
 export function clear(port) {
   const f = statePath(port)
   if (existsSync(f)) rmSync(f, { force: true })
+  // The page built for this preview goes with it: every way a preview ends —
+  // `mp stop`, its TTL, a start that failed — clears its slot through here.
+  clearServed(port)
+}
+
+// Pages `mp start --serve <name>.src.html` builds, one directory per preview,
+// so building one never writes next to the user's own files.
+export function servedDir(port) {
+  return join(stateDir(), 'served', String(port))
+}
+
+export function clearServed(port) {
+  rmSync(servedDir(port), { recursive: true, force: true })
 }
 
 export function clearSecret(id) {

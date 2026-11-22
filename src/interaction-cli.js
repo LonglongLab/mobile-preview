@@ -4,7 +4,7 @@ import {
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import * as state from './state.js'
-import { checkPage } from './interaction-page.js'
+import { validatePage } from './page-build.js'
 import { interactionHealth, mintInteractionId } from './interaction-daemon.js'
 // The same one-request-per-connection IPC client the secret commands use;
 // nothing about it is secret-specific.
@@ -187,25 +187,40 @@ export function createInteractionCommands({
 
   // Reads the page the model wrote and refuses it here, where the reasons can
   // be read and acted on, rather than on the phone where they cannot.
-  function loadPage(parsed) {
+  //
+  // The same validation as `mp html build`, on the page as it will be served:
+  // a `.src.html` and an already built `.html` both come out with the kit
+  // inlined, and that is what the daemon is given.
+  async function loadPage(parsed) {
     if (parsed.html === undefined) fail('--html is required: the page to put in front of the user.')
     const file = resolve(String(parsed.html))
-    let html
+    let source
     try {
-      html = readFileSync(file, 'utf8')
+      source = readFileSync(file, 'utf8')
     } catch (err) {
       return fail(`could not read ${file}: ${err?.message || err}`)
     }
-    const verdict = checkPage(html)
-    if (!verdict.ok) {
+    const r = await validatePage(source, { kind: 'decision' })
+    if (r.broken.length) {
       return fail(
         `${file} does not meet the interaction page contract:\n`
-        + verdict.problems.map((p) => `  - ${p}`).join('\n'),
-        { status: 'rejected', problems: verdict.problems, file },
+        + r.broken.map((p) => `  - ${p}`).join('\n'),
+        { status: 'rejected', problems: r.broken, file },
       )
     }
-    for (const w of verdict.warnings) note(`note: ${w}`)
-    return { html, file, verdict }
+    // Working is not enough: a page that writes out what it should draw is
+    // the chat message it was meant to replace.
+    if (r.looks.length) {
+      return fail(
+        `${file} works but does not show its answer:\n`
+        + r.looks.map((p) => `  ✗ ${p}`).join('\n')
+        + '\nFix each with a small edit, then ask again.',
+        { status: 'rejected', problems: r.looks, file },
+      )
+    }
+    for (const w of r.warnings) note(`note: ${w}`)
+    if (/^skipped/.test(r.browser)) note(`note: layout check ${r.browser}`)
+    return { html: r.html, file }
   }
 
   async function awaitLink(id, { stopped = () => false, timeoutMs = tunnelWaitBudgetMs() } = {}) {
@@ -276,7 +291,7 @@ export function createInteractionCommands({
     if (parsed.help) return console.log(renderCommandHelp('interaction ask'))
     jsonFlag = Boolean(parsed.json)
 
-    const { html } = loadPage(parsed)
+    const { html } = await loadPage(parsed)
 
     // Re-ask: same question, new page. The old answer moves to history and
     // the revision goes up, so a tab still showing the previous page cannot

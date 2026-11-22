@@ -139,6 +139,7 @@ test('renderCommandHelp 对未知命令返回 null 而不是编一段出来', ()
 // 的数字迟早会对不上——那正是「拿到 0.1.1 的文档、跑着 0.1.0 的 CLI」那次的
 // 成因，所以这里把它们钉在一起。
 const VERSIONED_MANIFESTS = [
+  [['plugins', 'mobile-preview', 'plugin.json'], (j) => j.version],
   [['plugins', 'mobile-preview', '.codex-plugin', 'plugin.json'], (j) => j.version],
   [['plugins', 'mobile-preview', '.claude-plugin', 'plugin.json'], (j) => j.version],
   [['.claude-plugin', 'marketplace.json'], (j) => j.plugins[0].version],

@@ -1,0 +1,19 @@
+{
+  "name": "mobile-preview",
+  "displayName": "Mobile Preview",
+  "version": "0.6.3",
+  "description": "Build and validate self-contained HTML previews and decision pages, share authenticated phone previews via Cloudflare Tunnel, and run credential workflows via the mp CLI.",
+  "author": {
+    "name": "mobile-preview contributors"
+  },
+  "homepage": "https://2440893398.github.io/mobile-preview/en/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/2440893398/mobile-preview.git"
+  },
+  "suggestedPrompts": [
+    "把这个本地页面发到手机上预览一下",
+    "把这次代码改动整理成一个移动端可读的 HTML 页面",
+    "帮我做一个交互决策页，让我在手机上确认方案"
+  ]
+}

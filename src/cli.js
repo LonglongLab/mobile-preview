@@ -892,8 +892,11 @@ function cmdRemote(args, command) {
   const parsed = parseArgs(args, `remote ${command}`)
   if (parsed.help) return console.log(renderCommandHelp(`remote ${command}`))
 
-  const sessionId = parsed.session || process.env.CODEX_SESSION_ID || process.env.CODEX_THREAD_ID
-  if (!sessionId) fail('No Codex session ID. Run this inside the Codex session or pass --session <id>.')
+  const sessionId = parsed.session
+    || process.env.CODEX_SESSION_ID
+    || process.env.CODEX_THREAD_ID
+    || process.env.ANTIGRAVITY_CONVERSATION_ID
+  if (!sessionId) fail('No session ID. Run this inside a Codex or Antigravity session, or pass --session <id>.')
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(sessionId) || sessionId.includes('..')) {
     fail('Invalid session ID.')
   }

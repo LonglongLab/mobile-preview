@@ -136,7 +136,13 @@ test('mp remote on/off 只改当前 Codex 会话的手动选择，且缺少会�
   const env = tempEnv()
   const cli = join(ROOT, 'src', 'bin.js')
   const run = (args, sessionId = 'codex-manual') => spawnSync(process.execPath, [cli, 'remote', ...args], {
-    env: { ...process.env, ...env, CODEX_SESSION_ID: sessionId, CODEX_THREAD_ID: sessionId },
+    env: {
+      ...process.env,
+      ...env,
+      CODEX_SESSION_ID: sessionId,
+      CODEX_THREAD_ID: sessionId,
+      ANTIGRAVITY_CONVERSATION_ID: '',
+    },
     encoding: 'utf8',
   })
 

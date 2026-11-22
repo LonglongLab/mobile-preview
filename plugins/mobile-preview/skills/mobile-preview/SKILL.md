@@ -59,13 +59,14 @@ back to you. That record lags the
 message by a few seconds to half a minute. If the user says they are on their
 phone, believe them over the hooks' silence.
 
-Codex Remote does not expose a reliable sender marker to these hooks. Only when
-HTML delivery is needed and this session has no known mode, ask the short device
-question above. A substantial decision alone does not require device setup;
-ordinary questions stay in chat. The UserPromptSubmit hook records
-either exact reply for this session. If it did not run, use `mp remote on` for
-远端 or `mp remote off` for 本机 (on Windows PowerShell, `mp.cmd`). The choice
-is used by later decision hooks. If the user later says they switched devices,
+Codex Remote and Antigravity do not expose a reliable per-message sender marker
+to these hooks. Only when HTML delivery is needed and this session has no known
+mode, ask the short device question above. A substantial decision alone does not
+require device setup; ordinary questions stay in chat. The `UserPromptSubmit`
+hook (or `PreInvocation` in Antigravity) records either exact reply for this
+session. If it did not run, use `mp remote on` for 远端 or `mp remote off` for
+本机 (on Windows PowerShell, `mp.cmd`; in Antigravity `ANTIGRAVITY_CONVERSATION_ID`
+supplies the session ID automatically). The choice is used by later decision hooks. If the user later says they switched devices,
 run `mp remote on/off` again for this same session. Do not infer the answer from `client_id`, a
 paired device, or whether the desktop app is in the foreground.
 The choice is refreshed when the user sends a message; it expires after 30 days
@@ -350,6 +351,8 @@ is checked, and it says so. Fix each `✗` with a small edit to the source and
 build again — do not rewrite the page. Hand over the built file: `mp
 interaction ask --html .\decide.html`, `mp start --serve .\report.html`, or
 the host's viewer. `ask` and `--serve` run the same checks on their own.
+In Antigravity, put `<name>.src.html` and build outputs in
+`<artifactDirectoryPath>/scratch/` rather than inside the project workspace.
 
 **Figure rules.**
 
@@ -543,6 +546,10 @@ presentation budgets.
 - The last two treat a session as remote when it started through Happy, or when
   the latest message came from the Claude phone app, or after a user-confirmed
   `mp remote on`.
+- In Antigravity, `hooks.json` binds the same rules to `SessionStart`,
+  `PreInvocation` (recording `远端`/`本机`), `PreToolUse` (`ask_question` and
+  file/shell secret checks), and `Stop` (reading `transcript.jsonl` and
+  `transcript_full.jsonl` when truncated, checking via `ANTIGRAVITY_CONVERSATION_ID`).
 
 ## HTML replies (`mp html on`)
 
@@ -550,10 +557,12 @@ A switch the user flips, for every session on this machine: `mp html on`,
 `mp html off`, `mp html status`. Off by default. Run it when they ask for it —
 "复杂的回复用网页给我", "以后长回答都出 HTML" — and never on your own.
 
-While it is on, use a temporary page when the reader needs to compare, follow changes or weigh alternatives. Follow *Writing the page* and build the temporary `<name>.src.html`. Brief answers stay in chat. A report can stand on its own. Then:
+While it is on, use a temporary page when the reader needs to compare, follow changes or weigh alternatives. Follow *Writing the page* and build the temporary `<name>.src.html` (in Antigravity, keep `.src.html` and build intermediates in `<artifactDirectoryPath>/scratch/` so the workspace stays clean). Brief answers stay in chat. A report can stand on its own. Then:
 
 - At this computer: show it with the host's own way of rendering an HTML file
-  if it has one (a send-file tool with a render display), otherwise give its
+  if it has one (a send-file tool with a render display; in Antigravity, write
+  the built `.html` to `<artifactDirectoryPath>/<name>.html` via `write_file`
+  with `UserFacing: true` in `ArtifactMetadata`, or link it), otherwise give its
   absolute path as a link.
 - Confirmed remote: `mp start --serve <built file>` and hand over the preview URL
   as a bare line. If the mode is unknown, ask the device question only now,

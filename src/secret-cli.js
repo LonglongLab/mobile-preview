@@ -7,7 +7,7 @@ import {
 } from './secret-daemon.js'
 import { commandKey, sameCommand, uniqueCommands } from './argv.js'
 import { secretCall } from './secret-client.js'
-import { isAlive, killTree, stageText } from './tunnel.js'
+import { holdForeground, isAlive, killTree, stageText } from './tunnel.js'
 import { SESSION_TOKEN_QUERY_PARAM } from './proxy.js'
 import { renderCommandHelp } from './usage.js'
 import {
@@ -444,6 +444,7 @@ export function createSecretCommands({
     const parsed = parseArgs(args, 'secret ask')
     if (parsed.help) return console.log(renderCommandHelp('secret ask'))
     jsonFlag = Boolean(parsed.json)
+    const foreground = Boolean(parsed.foreground)
 
     const declarations = (parsed.use || []).map((u) => String(u).trim()).filter(Boolean)
     if (declarations.some((u) => !commandKey(u))) fail('--use must contain a command with balanced quotes')
@@ -458,8 +459,8 @@ export function createSecretCommands({
       }
       if (!uses.length && !renders.length) fail('--use or --render is required with --id: name what to get approved.')
       if (parsed.purpose !== undefined || parsed.field !== undefined || parsed.ttl !== undefined
-        || parsed['form-ttl'] !== undefined || parsed.refill) {
-        note(`--purpose/--field/--ttl/--form-ttl/--refill are ignored with --id: slot ${id} keeps what it was created with.`)
+        || parsed['form-ttl'] !== undefined || parsed.refill || parsed.foreground) {
+        note(`--purpose/--field/--ttl/--form-ttl/--refill/--foreground are ignored with --id: slot ${id} keeps what it was created with.`)
       }
       let r
       try {
@@ -529,8 +530,8 @@ export function createSecretCommands({
       const child = spawn(process.execPath, [
         join(here, 'secret-daemon-entry.js'),
         JSON.stringify({ id, purpose, fields, uses, renders, refill, projectRoot: root, cwd, ttlMinutes: ttl, formTtlMinutes: formTtl }),
-      ], { detached: true, stdio: 'ignore', windowsHide: true })
-      child.unref()
+      ], { detached: !foreground, stdio: 'ignore', windowsHide: true })
+      if (!foreground) child.unref()
       if (child.pid) state.writeSecret(id, (s) => (s.daemonPid ? {} : { daemonPid: child.pid }))
       return { id, child }
     })
@@ -544,7 +545,22 @@ export function createSecretCommands({
       stopped: () => waiting ? !isAlive(waiting.daemonPid) : exitCode !== null,
       allowFilled: true,
     })
-    return settleLink(id, result, { reopen: false })
+    const settled = settleLink(id, result, { reopen: false })
+    if (foreground && (result.outcome === 'ready' || result.outcome === 'filled')) {
+      if (child) {
+        await holdForeground({
+          child,
+          onSignal: () => {
+            const cur = state.readSecret(id)
+            if (cur && cur.daemonPid === child.pid) cleanupSlot(cur)
+            else killTree(child.pid)
+          },
+        })
+      } else if (waiting?.daemonPid) {
+        await holdForeground({ pid: waiting.daemonPid })
+      }
+    }
+    return settled
   }
 
   async function wait(args) {

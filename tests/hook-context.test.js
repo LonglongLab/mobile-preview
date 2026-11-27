@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { HTML_CONTEXT, HTML_LOCAL_CONTEXT, REMOTE_CONTEXT, sessionContext } from '../plugins/mobile-preview/hooks/session-start.mjs'
+import {
+  HTML_CONTEXT, HTML_LOCAL_CONTEXT, HTML_REMOTE_ADDENDUM, REMOTE_CONTEXT, sessionContext,
+} from '../plugins/mobile-preview/hooks/session-start.mjs'
 import { readMark, writeDeviceMode, writeMark, writeSettings, confirmReason, claimPresentationTurn, sessionsDir } from '../plugins/mobile-preview/hooks/session-mark.mjs'
 import { SCOPE, decisionReason, PREVIEW_REASON, reportReason } from '../plugins/mobile-preview/hooks/prompt-policy.mjs'
 
@@ -15,8 +17,8 @@ const remote = { remote: true, via: 'env' }
 const bigChoice = { tool_name: 'request_user_input_async', tool_input: {
   questions: [{ title: 'Choose', options: ['A', 'B', 'C'].map(x => x.repeat(170)) }],
 } }
-const report = '## Background\n' + 'Explanation. '.repeat(220) + '\n## Comparison\n## Conclusion'
-const decisionMessage = '说明'.repeat(400) + '\n你倾向哪个？\n1. 方案 A\n2. 方案 B'
+const report = '## Background\n## Scope\n' + 'Explanation. '.repeat(360) + '\n## Comparison\n## Conclusion'
+const decisionMessage = '说明'.repeat(420) + '\n你倾向哪个？\n1. 方案 A\n2. 方案 B'
 
 function env() {
   return { MP_STATE_DIR: mkdtempSync(join(tmpdir(), 'mp-context-')) }
@@ -33,6 +35,7 @@ function run(file, payload, extra) {
 }
 
 test('static context and correction text stay small and within project scope', () => {
+  assert.ok(REMOTE_CONTEXT.length + HTML_REMOTE_ADDENDUM.length <= 1200)
   assert.ok(REMOTE_CONTEXT.length + HTML_CONTEXT.length <= 2000)
   for (const hint of [REMOTE_CONTEXT, HTML_CONTEXT, HTML_LOCAL_CONTEXT, decisionReason(), decisionReason(true),
     PREVIEW_REASON, reportReason(), reportReason(true), confirmReason('s1', 'Large decision.')]) {
@@ -40,6 +43,8 @@ test('static context and correction text stay small and within project scope', (
     assert.ok(hint.length < 1200)
     assert.doesNotMatch(hint, /baoyu-design/)
   }
+  const combinedRemoteHtml = `${REMOTE_CONTEXT}\n\n${HTML_REMOTE_ADDENDUM}`
+  assert.equal(combinedRemoteHtml.split(SCOPE).length - 1, 1, 'remote + html must not inject SCOPE twice')
   assert.doesNotMatch(HTML_LOCAL_CONTEXT, /远端还是本机/)
   assert.match(HTML_LOCAL_CONTEXT, /Confirmed local mode/)
   for (const hint of [decisionReason(), PREVIEW_REASON, reportReason(), reportReason(true)]) {
@@ -65,7 +70,7 @@ test('46 unchanged resumes emit zero repeated context; compaction restores rules
   writeSettings({ htmlReplies: true }, e)
   const payload = { session_id: 'resume', cwd: '/project', source: 'startup' }
   const first = sessionContext(payload, remote, e)
-  assert.ok(first.includes(REMOTE_CONTEXT) && first.includes(HTML_CONTEXT))
+  assert.ok(first.includes(REMOTE_CONTEXT) && first.includes(HTML_REMOTE_ADDENDUM))
   writeMark('resume', { blocks: 2, confirmAsks: 2 }, e)
   for (let i = 0; i < 46; i++) {
     assert.equal(sessionContext({ ...payload, source: 'resume' }, remote, e), '')
@@ -91,7 +96,7 @@ test('session hints refresh for changed cwd, text version and settings, includin
   writeDeviceMode('local', {}, e)
   assert.equal(sessionContext(payload, local, e), HTML_LOCAL_CONTEXT)
   writeDeviceMode('remote', {}, e)
-  assert.equal(sessionContext(payload, local, e), `${REMOTE_CONTEXT}\n\n${HTML_CONTEXT}`)
+  assert.equal(sessionContext(payload, local, e), `${REMOTE_CONTEXT}\n\n${HTML_REMOTE_ADDENDUM}`)
   writeDeviceMode('local', {}, e)
   writeSettings({ htmlReplies: false }, e)
   assert.match(sessionContext(payload, local, e), /HTML replies are off/)

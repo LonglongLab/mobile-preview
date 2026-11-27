@@ -116,34 +116,29 @@ export function detectRemoteSession(env = process.env, options = {}) {
 }
 
 export const REMOTE_CONTEXT = `<mobile-preview>
-Confirmed remote session: localhost links cannot reach this computer.
-${SCOPE}
-Only for requested previews, credentials or substantial user decisions, load the mobile-preview skill when needed.
-- Preview: \`mp start --port <port>\` (\`--dev\` for dev servers); share its URL as a bare line, not a code block. Inspect with \`mp capture\`.
-- Credentials: \`mp secret ask\`, \`mp secret wait\`, \`mp secret run\`; never request or print secrets in chat.
-- Decisions: three or more options, multiple values, ordering or long reviews use \`mp interaction ask\`, then \`mp interaction wait --id <id>\`; "waiting": run wait again; "expired_link": reopen with \`--id <id>\`. A single yes/no stays in chat.
-Load the skill before your first page. ${PAGE_STYLE}
-PowerShell: use \`mp.cmd\`.
+Confirmed remote session: localhost cannot reach this phone. ${SCOPE}
+- App/HTML preview: \`mp start --port <port>\` (\`--dev\`) or \`mp start --serve <file>\`; inspect via \`mp capture\`; share URL as a bare line.
+- Secrets: \`mp secret ask\` / \`mp secret wait\` / \`mp secret run\`; never ask or print secrets in chat.
+- Decisions (three or more options, multiple values, ordering, long review): load skill before your first page; \`mp interaction ask\` -> \`mp interaction wait --id <id>\` ("waiting": run wait again; "expired_link": reopen with \`--id <id>\`). A single yes/no stays in chat.
+${PAGE_STYLE} PowerShell: \`mp.cmd\`.
 </mobile-preview>`
 
-// Only when the user ran `mp html on`, and in any session, local or not. Said
-// up front so the page is the first draft; the Stop hook catching it after
-// the fact means the same reply gets written twice.
 export const HTML_CONTEXT = `<mobile-preview-html>
 HTML replies are on (\`mp html on\`). ${SCOPE}
-Use a temp page when comparing or following changes takes effort. Keep simple answers in chat. ${PAGE_STYLE}
-Use the host HTML viewer or an absolute file link; only confirmed remote delivery needs \`mp start --serve <file>\`.
-Never ask device mode at startup or for ordinary questions. Only for needed HTML, prepare it first; if mode is still unknown, ask "远端还是本机？" before delivery.
-Reply with one line of conclusion and the link. Short answers, code and logs stay in chat.
-Substantial user decisions use \`mp interaction ask\` (\`--local\` at this computer); load the skill only when needed.
+Use a temp page for complex comparisons or changes; keep simple answers, code and logs in chat. ${PAGE_STYLE}
+Deliver locally via host viewer or file link; only confirmed remote needs \`mp start --serve <file>\`. Ask "远端还是本机？" only right before delivering needed HTML if mode is still unknown.
+Large decisions: \`mp interaction ask\` (\`--local\` at desk); load the skill only when needed.
 </mobile-preview-html>`
 
 export const HTML_LOCAL_CONTEXT = `<mobile-preview-html>
 HTML replies are on (\`mp html on\`). ${SCOPE}
-Confirmed local mode: deliver local HTML directly without asking local/remote; only switch via \`mp remote on\` if the user explicitly asks for remote/phone delivery.
-Use a temp page when comparing or following changes takes effort. Keep simple answers in chat. ${PAGE_STYLE}
-Use the host HTML viewer or an absolute file link. Reply with one line of conclusion and the link. Short answers, code and logs stay in chat.
-Substantial user decisions use \`mp interaction ask --local\`; load the skill only when needed.
+Confirmed local mode: deliver HTML locally without asking local/remote (switch via \`mp remote on\` only if asked for remote delivery).
+Use a temp page for complex comparisons or changes; keep simple answers, code and logs in chat. ${PAGE_STYLE}
+Large decisions: \`mp interaction ask --local\`; load the skill only when needed.
+</mobile-preview-html>`
+
+export const HTML_REMOTE_ADDENDUM = `<mobile-preview-html>
+HTML replies are on (\`mp html on\`): put complex comparisons or changes in a temp page, serve via \`mp start --serve <file>\`, and reply with one conclusion line + bare URL. Short answers, code and logs stay in chat.
 </mobile-preview-html>`
 
 // Resume normally retains the injected context. Compaction/clear/fork may
@@ -167,7 +162,7 @@ export function sessionContext(payload, detected, env = process.env) {
   const isLocal = !isRemote
     && (sessionManual === false || globalMode?.mode === 'local' || (!globalMode && claudeLocalUnbridged(env)))
   const html = htmlRepliesOn(env)
-  const htmlBlock = html ? (isLocal ? HTML_LOCAL_CONTEXT : HTML_CONTEXT) : null
+  const htmlBlock = html ? (isRemote ? HTML_REMOTE_ADDENDUM : (isLocal ? HTML_LOCAL_CONTEXT : HTML_CONTEXT)) : null
   let context = [isRemote && REMOTE_CONTEXT, htmlBlock].filter(Boolean).join('\n\n')
   const modeLabel = isRemote ? 'remote' : isLocal ? 'local' : 'unknown'
   const contextDigest = createHash('sha256')
@@ -183,7 +178,7 @@ export function sessionContext(payload, detected, env = process.env) {
     remote: detected.remote, via: detected.via, contextDigest, contextRemote: isRemote, contextHtml: html,
     // Resuming must not replenish the session's correction budget.
     ...(payload?.source === 'clear' ? {
-      blocks: 0, confirmAsks: 0, awaitingManualRemote: false, presentationTurn: null, lastPresentationTurn: null,
+      blocks: 0, reportBlocks: 0, confirmAsks: 0, awaitingManualRemote: false, presentationTurn: null, lastPresentationTurn: null,
     } : {}),
   }, env)
   return !restore && previous?.contextDigest === contextDigest ? '' : context

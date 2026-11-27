@@ -3,13 +3,11 @@ import { parse } from 'parse5'
 export const LIMITS = {
   conclusion: 40, // the <h1>: one sentence that is the answer
   caption: 40, // a <figcaption>: the figure's one claim
-  label: 12, // a node in <mp-flow>
-  nodes: 6, // main nodes per <mp-flow>
-  section: 120, // unfolded prose per section
-  beforeSubject: 80, // prose between the top of the page and the first subject
+  section: 200, // advisory prose budget per section
+  beforeSubject: 80, // advisory prose budget before the first subject
 }
 
-const subjects = new Set(['figure', 'svg', 'mp-flow', 'mp-compare', 'mp-bars', 'mp-ratio', 'mp-cases', 'table', 'ul', 'ol'])
+const subjects = new Set(['figure', 'svg', 'table', 'ul', 'ol'])
 export const SUBJECT_SELECTOR = [...subjects].join(', ')
 
 // Source presence only. Chromium checks what remains on screen after rendering.

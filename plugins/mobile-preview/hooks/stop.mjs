@@ -31,12 +31,13 @@ import { decisionReason, PREVIEW_REASON, reportReason } from './prompt-policy.mj
 // characters in Chinese, so a raw 1500 would have meant this hook needed a
 // message three times longer before it fired — and on Codex it is the only
 // trigger there is.
-const LONG_MESSAGE = 1_500
+const LONG_MESSAGE = 2_400
 // The tail stays a raw slice. All it looks for is whether the message ends by
 // asking, and a window that is generous in CJK errs toward firing, which is
 // the safe direction for a hook that only ever asks for a better page.
 const TAIL = 300
 const MAX_BLOCKS = 2
+const MAX_REPORT_BLOCKS = 2
 
 // An enumerated list at the end of a long message: "1." / "1)" / "- " / "(a)"
 // at the start of a line, which is how options get written out in prose.
@@ -88,8 +89,8 @@ const CONFIRM_LEAD = 'This reply needs an HTML page.'
 // the hook cannot tell a reply that reads better as a page from one that is
 // long because the work was, and guessing would put a toll on every long
 // answer. Once they have said they want it, the shape is enough.
-const REPORT_LONG = 2_400
-const REPORT_VERY_LONG = 6_000
+const REPORT_LONG = 4_500
+const REPORT_VERY_LONG = 12_000
 const TABLE = /^[ \t]*\|.*\|[ \t]*\r?\n[ \t]*\|?[ \t]*:?-{3,}/m
 const HEADING = /^#{1,6}[ \t]+\S/gm
 
@@ -98,7 +99,7 @@ export function looksLikeAComplexReply(message) {
   const size = weigh(text)
   if (size > REPORT_VERY_LONG) return true
   if (size <= REPORT_LONG) return false
-  return TABLE.test(text) || (text.match(HEADING) || []).length >= 3
+  return TABLE.test(text) || (text.match(HEADING) || []).length >= 4
 }
 
 const REPORT_LOCAL = reportReason()
@@ -154,7 +155,7 @@ export function looksLikeAnUnansweredDecision(message) {
   // A list with no question: the options are the ending.
   // Options are counted, not spotted: one bullet is a note, two are a choice.
   const options = (part) => (part.match(ENUMERATED_ALL) || []).length
-  if (!ASKS.test(tail)) return options(tail) >= 2
+  if (!ASKS.test(tail)) return CHOOSES.test(tail) && options(tail) >= 2
   const last = Math.max(tail.lastIndexOf('?'), tail.lastIndexOf('？'))
   // Options written out after the question.
   if (options(tail.slice(last + 1)) >= 2) return true
@@ -167,7 +168,7 @@ export function looksLikeAnUnansweredDecision(message) {
 }
 
 export function decide(payload, {
-  remote = false, confirmed = true, local = false, blocks = 0, pageOpen = false, html = false, env = process.env,
+  remote = false, confirmed = true, local = false, blocks = 0, reportBlocks = 0, pageOpen = false, html = false, env = process.env,
 } = {}) {
   // Already blocked once and re-entered: whatever the model does next, this
   // hook must not be what decides it cannot finish.
@@ -185,9 +186,8 @@ export function decide(payload, {
     if (remote) return { block: REASON, kind: 'decision' }
     if (local) return { hint: LOCAL_DECISION_HINT, kind: 'hint' }
   }
-  // Not budgeted like a decision: the user asked for this, and
-  // stop_hook_active already keeps it from arguing with its own answer.
   if (html && looksLikeAComplexReply(message)) {
+    if (reportBlocks >= MAX_REPORT_BLOCKS) return null
     if (!confirmed) return { block: confirmReason(payload?.session_id, CONFIRM_LEAD), kind: 'confirm' }
     return { block: remote ? REPORT_REMOTE : REPORT_LOCAL, kind: 'report' }
   }
@@ -203,6 +203,7 @@ async function main() {
   const verdict = decide(payload, {
     ...remoteStatus(mark),
     blocks: Number(mark?.blocks ?? 0),
+    reportBlocks: Number(mark?.reportBlocks ?? 0),
     pageOpen: hasOpenInteraction(),
     html: htmlRepliesOn(),
   })
@@ -215,6 +216,9 @@ async function main() {
   // A hint shares the budget: ignored twice, it has said what it had to say.
   if (verdict.kind === 'decision' || verdict.kind === 'hint') {
     writeMark(payload.session_id, { blocks: Number(mark?.blocks ?? 0) + 1 })
+  }
+  if (verdict.kind === 'report') {
+    writeMark(payload.session_id, { reportBlocks: Number(mark?.reportBlocks ?? 0) + 1 })
   }
   if (verdict.kind === 'confirm') recordConfirmAsk(payload.session_id, mark)
   const output = verdict.hint ? { systemMessage: verdict.hint } : { decision: 'block', reason: verdict.block }

@@ -9,6 +9,7 @@ import {
   createLogSink,
   establishBudgetMs,
   findOrphanTunnels,
+  holdForeground,
   isAlive,
   isOrphanedTunnel,
   isOurTunnelCommand,
@@ -673,4 +674,68 @@ test('killTree 对活着的进程照杀不误', async () => {
   const deadline = Date.now() + 5_000
   while (isAlive(child.pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50))
   assert.equal(isAlive(child.pid), false)
+})
+
+test('holdForeground 等待 spawned child 退出才返回，已退出时立即返回', async () => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 150)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  const started = Date.now()
+  await holdForeground({ child })
+  assert.ok(Date.now() - started >= 80, '必须等到子进程真正退出')
+
+  // 已经退出的子进程不再阻塞。
+  const doneStarted = Date.now()
+  await holdForeground({ child })
+  assert.ok(Date.now() - doneStarted < 100)
+})
+
+test('holdForeground 通过 pid 轮询等待外部进程退出', async () => {
+  let checks = 0
+  await holdForeground({
+    pid: 12345,
+    pollMs: 20,
+    isAliveFn: () => {
+      checks += 1
+      return checks < 3
+    },
+  })
+  assert.equal(checks, 3)
+})
+
+test('holdForeground 在 SIGTERM/SIGINT 时通过 onSignal 清理子进程，附着外部 pid 时仅解除等待', async () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  let signaled = 0
+  try {
+    const waiting = holdForeground({
+      child,
+      win: true,
+      onSignal: () => {
+        signaled += 1
+        killTree(child.pid)
+      },
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    process.emit('SIGTERM')
+    await waiting
+    assert.equal(signaled, 1)
+  } finally {
+    killTree(child.pid)
+  }
+
+  let extSignaled = 0
+  const extWaiting = holdForeground({
+    pid: 55555,
+    pollMs: 50,
+    isAliveFn: () => true,
+    onSignal: () => { extSignaled += 1 },
+  })
+  await new Promise((r) => setTimeout(r, 30))
+  process.emit('SIGINT')
+  await extWaiting
+  assert.equal(extSignaled, 0, '附着外部进程时只退掉前台等待，不杀原进程')
 })

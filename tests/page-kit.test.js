@@ -4,7 +4,7 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { inlineKit, usesKit, KIT_JS } from '../src/page-kit.js'
+import { inlineKit, usesKit } from '../src/page-kit.js'
 import { buildPage, checkPage } from '../src/interaction-page.js'
 import { checkVisual } from '../src/page-visual.js'
 import { builtPath, validatePage } from '../src/page-build.js'
@@ -13,27 +13,26 @@ import { FIG, FORM, GOOD, page, workspace } from './page-helpers.js'
 const ws = workspace('kit')
 after(ws.cleanup)
 
-test('the kit goes into the file once, after the doctype, and only when asked for', () => {
+test('the stylesheet goes into the file once, after the doctype, and only when linked', () => {
   const once = inlineKit(GOOD)
   assert.ok(once.startsWith('<!doctype html>'))
   assert.equal((once.match(/<style data-mp-kit>/g) || []).length, 1)
-  assert.equal((once.match(/<script data-mp-kit>/g) || []).length, 1)
+  assert.equal((once.match(/<script data-mp-kit>/g) || []).length, 0)
   assert.doesNotMatch(once, /href="mp-kit.css"/)
   assert.equal(inlineKit(once), once)
   const bare = '<!doctype html><html><head></head><body><h1>x</h1></body></html>'
   assert.equal(inlineKit(bare), bare)
   assert.equal(usesKit(bare), false)
-  const tagOnly = inlineKit('<!doctype html><html><body><mp-flow></mp-flow></body></html>')
-  assert.ok(tagOnly.startsWith('<!doctype html>'))
-  assert.match(tagOnly, /<style data-mp-kit>/)
-  assert.equal((buildPage(once, { requestId: 'i-1' }).match(/<script data-mp-kit>/g) || []).length, 1)
-  assert.doesNotThrow(() => new Function(KIT_JS))
+  const customOnly = '<!doctype html><html><body><mp-flow></mp-flow></body></html>'
+  assert.equal(usesKit(customOnly), false)
+  assert.equal(inlineKit(customOnly), customOnly)
+  assert.equal((buildPage(once, { requestId: 'i-1' }).match(/<script data-mp-kit>/g) || []).length, 0)
 })
 
 test('the page\'s own markup and scripts are left byte for byte', () => {
-  const script = "document.getElementById('slot').innerHTML = '<mp-ratio n=\"2\" of=\"5\" label=\"x\"></mp-ratio>'"
-  const body = `<h1>结论</h1>${FIG}<!-- <mp-ratio n="1" of="2"></mp-ratio> --><div id="slot"></div><script>${script}</script>`
-    + '<mp-ratio n="4" of="9" label="首轮"></mp-ratio>'
+  const script = "document.getElementById('slot').innerHTML = '<link rel=\"stylesheet\" href=\"mp-kit.css\" data-mp-kit>'"
+  const body = `<h1>结论</h1>${FIG}<!-- <link rel="stylesheet" href="mp-kit.css" data-mp-kit> --><div id="slot"></div><script>${script}</script>`
+    + '<details><summary>数据</summary><p>4/9</p></details>'
   const out = inlineKit(page(body))
   assert.ok(out.includes(body), 'everything the page wrote is still there, unchanged')
 })
@@ -92,7 +91,9 @@ test('build writes <name>.html from <name>.src.html, and nothing when a ✗ rema
   assert.equal(builtPath(join(ws.root, 'x.html')), join(ws.root, 'x.built.html'))
   const ok = await ws.mp(['html', 'build', src, '--no-browser'])
   assert.equal(ok.status, 0, ok.stderr)
-  assert.match(readFileSync(join(ws.root, 'b', 'report.html'), 'utf8'), /<script data-mp-kit>/)
+  const built = readFileSync(join(ws.root, 'b', 'report.html'), 'utf8')
+  assert.match(built, /<style data-mp-kit>/)
+  assert.doesNotMatch(built, /<script data-mp-kit>/)
   assert.match(ok.stdout + ok.stderr, /not checked in a browser/)
   const bad = ws.file('b', 'wall.src.html', page('<h1>结论</h1><p>只有字。</p>'))
   const no = await ws.mp(['html', 'build', bad, '--no-browser'])

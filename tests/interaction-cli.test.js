@@ -404,3 +404,61 @@ test('daemon 没了但答案没人读过：status 看得见，不带 --id 的 wa
     state.clearInteraction(id)
   }
 })
+
+test('ask --local --foreground 端到端保活并在 close 后以 0 退出', async () => {
+  const html = pageFile('fg.html')
+  const child = spawn(NODE, [BIN, 'interaction', 'ask', '--local', '--purpose', '前景保活测试', '--html', html, '--foreground', '--json'], {
+    env: { ...process.env, MP_STATE_DIR: dir },
+    windowsHide: true,
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d })
+  child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d })
+  const done = new Promise((resolve) => {
+    child.on('close', (status, signal) => resolve({ status, signal }))
+  })
+
+  try {
+    const deadline = Date.now() + 20_000
+    while (!/"status":\s*"collecting"/.test(stdout) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    const payload = JSON.parse(stdout)
+    assert.equal(payload.status, 'collecting', stderr)
+    assert.equal(payload.local, true)
+
+    let exited = false
+    done.then(() => { exited = true })
+    await new Promise((r) => setTimeout(r, 250))
+    assert.equal(exited, false, 'close 之前 --foreground CLI 必须保持运行')
+
+    const pageRes = await fetch(payload.url, { redirect: 'manual' })
+    assert.equal(pageRes.status, 302)
+    const cookie = pageRes.headers.get('set-cookie').split(';')[0]
+    const htmlRes = await fetch(`http://127.0.0.1:${new URL(payload.url).port}/`, { headers: { Cookie: cookie } })
+    assert.equal(htmlRes.status, 200)
+
+    const closed = await mp(['interaction', 'close', '--id', payload.id])
+    assert.equal(closed.status, 0, closed.stderr)
+
+    const end = await done
+    assert.equal(end.status, 0, stderr)
+  } finally {
+    if (child.exitCode === null) child.kill()
+  }
+})
+
+test('ask --id --foreground 会提示忽略 --foreground 并立即返回而不阻塞', async () => {
+  const { id, handle } = await startDaemon()
+  try {
+    await submit(id, handle)
+    const next = pageFile('v2-fg.html', PAGE.replace('先做哪件', '再选一次'))
+    const res = await mp(['interaction', 'ask', '--id', id, '--html', next, '--foreground', '--json'])
+    assert.equal(res.status, 0, res.stderr)
+    assert.match(res.stderr, /--foreground are ignored with --id/)
+    assert.equal(JSON.parse(res.stdout).revision, 2)
+  } finally {
+    handle.dispose()
+  }
+})

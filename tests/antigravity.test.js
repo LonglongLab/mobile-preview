@@ -85,12 +85,12 @@ test('plugins/mobile-preview/plugin.json 与 hooks.json 符合 Antigravity 原�
   }
 })
 
-test('SessionStart 在本地关闭 htmlReplies 时返回空对象且不触发进程树扫描，开启或远端时注入指引', () => {
+test('SessionStart 在本地关闭 htmlReplies 时返回空对象且不触发进程树扫描，开启或远端时注入指引', async () => {
   const env = tempEnv()
   const artifactDir = 'C:\\Users\\demo\\.gemini\\antigravity\\brain\\conv-1'
 
   // PATH 为空证明不会调用 powershell.exe / ps 扫进程树。
-  const quiet = handleAntigravityHook({
+  const quiet = await handleAntigravityHook({
     hookEventName: 'SessionStart',
     conversationId: 'agy-local-quiet',
     cwd: 'C:\\repo',
@@ -113,7 +113,7 @@ test('SessionStart 在本地关闭 htmlReplies 时返回空对象且不触发进
 
   writeMark('agy-manual-remote', { manualRemote: true }, env)
   const remoteEnv = tempEnv()
-  const happyOut = handleAntigravityHook({
+  const happyOut = await handleAntigravityHook({
     hookEventName: 'SessionStart',
     conversationId: 'agy-happy',
     cwd: 'C:\\repo',
@@ -122,6 +122,8 @@ test('SessionStart 在本地关闭 htmlReplies 时返回空对象且不触发进
   const happyMsg = happyOut.injectSteps?.[0]?.systemMessage?.systemMessage
   assert.ok(happyMsg.includes(REMOTE_CONTEXT))
   assert.match(happyMsg, /start --serve/)
+  assert.match(happyMsg, /--foreground/)
+  assert.match(happyMsg, /IsDaemon: true/)
 })
 
 test('PreInvocation 提取 USER_REQUEST 确认词并按 transcript USER_INPUT step_index 去重同轮次调用', () => {
@@ -238,7 +240,7 @@ test('PreToolUse 拦截密钥读取/导出、放行普通调用且不返回 allo
   }
 })
 
-test('PreToolUse ask_question 在远端/本机/未知模式下按阈值拦截，并与 Stop 共享每轮预算而不压制密钥拦截', () => {
+test('PreToolUse ask_question 在本机和未知模式下放行原生选择器，仅在远端拦截重型提问并与 Stop 共享每轮预算', () => {
   const env = tempEnv()
   const logDir = mkdtempSync(join(tmpdir(), 'mp-agy-ask-'))
   const transcriptPath = writeTranscript(logDir, [
@@ -256,7 +258,7 @@ test('PreToolUse ask_question 在远端/本机/未知模式下按阈值拦截，
     args: { questions: [{ question: '选哪个方案？', options: ['A', 'B', 'C'].map((x) => x.repeat(170)), is_multi_select: false }] },
   }
 
-  // 简单问题一律放行。
+  // 简单问题、未知模式、已确认本机均放行原生 ask_question。
   writeMark('agy-ask', { manualRemote: true }, env)
   assert.deepEqual(runAgyHook({
     hookEventName: 'PreToolUse',
@@ -267,36 +269,18 @@ test('PreToolUse ask_question 在远端/本机/未知模式下按阈值拦截，
     toolCall: simpleAsk,
   }, env), { decision: 'ask' })
 
-  // 未知设备遇到重型提问 -> 请求确认远端/本机并记录 awaitingManualRemote。
   writeMark('agy-unknown', {}, env)
-  const unknownOut = runAgyHook({
+  assert.deepEqual(runAgyHook({
     hookEventName: 'PreToolUse',
     conversationId: 'agy-unknown',
     transcriptPath,
     artifactDirectoryPath: artifactDir,
     cwd: '/repo',
     toolCall: heavyAsk,
-  }, env)
-  assert.equal(unknownOut.decision, 'deny')
-  assert.match(unknownOut.reason, /Device unknown/)
-  assert.equal(readMark('agy-unknown', env).awaitingManualRemote, true)
+  }, env), { decision: 'ask' })
+  assert.equal(readMark('agy-unknown', env)?.awaitingManualRemote, undefined)
 
-  // 已确认本机 -> 拦截重型提问并提示 --local 与 scratch 目录，且消耗本轮预算使 Stop 不再重复纠偏。
   writeMark('agy-local', { manualRemote: false }, env)
-  writeSettings({ htmlReplies: true }, env)
-  const localAsk = runAgyHook({
-    hookEventName: 'PreToolUse',
-    conversationId: 'agy-local',
-    transcriptPath,
-    artifactDirectoryPath: artifactDir,
-    cwd: '/repo',
-    toolCall: heavyAsk,
-  }, env)
-  assert.equal(localAsk.decision, 'deny')
-  assert.match(localAsk.reason, /mp interaction ask --local/)
-  assert.match(localAsk.reason, /C:\/brain\/conv-ask\/scratch\//)
-
-  // 同轮第二次重型提问超出单轮表现预算，返回 { decision: 'ask' }。
   assert.deepEqual(runAgyHook({
     hookEventName: 'PreToolUse',
     conversationId: 'agy-local',
@@ -306,14 +290,41 @@ test('PreToolUse ask_question 在远端/本机/未知模式下按阈值拦截，
     toolCall: heavyAsk,
   }, env), { decision: 'ask' })
 
-  const reportText = '## 背景\n' + '说明文字。'.repeat(220) + '\n## 对比\n## 结论'
+  // 已确认远端 -> 拦截重型提问并提示交互页与 scratch 目录，且消耗本轮预算使 Stop 不再重复纠偏。
+  writeMark('agy-remote', { manualRemote: true }, env)
+  writeSettings({ htmlReplies: true }, env)
+  const remoteAsk = runAgyHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'agy-remote',
+    transcriptPath,
+    artifactDirectoryPath: artifactDir,
+    cwd: '/repo',
+    toolCall: heavyAsk,
+  }, env)
+  assert.equal(remoteAsk.decision, 'deny')
+  assert.match(remoteAsk.reason, /mp interaction ask/)
+  assert.match(remoteAsk.reason, /--foreground/)
+  assert.match(remoteAsk.reason, /IsDaemon: true/)
+  assert.match(remoteAsk.reason, /C:\/brain\/conv-ask\/scratch\//)
+
+  // 同轮第二次重型提问超出单轮表现预算，返回 { decision: 'ask' }。
+  assert.deepEqual(runAgyHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'agy-remote',
+    transcriptPath,
+    artifactDirectoryPath: artifactDir,
+    cwd: '/repo',
+    toolCall: heavyAsk,
+  }, env), { decision: 'ask' })
+
+  const reportText = '## 背景\n## 范围\n' + '说明文字。'.repeat(350) + '\n## 对比\n## 结论'
   const stopTranscript = writeTranscript(logDir, [
     { step_index: 5, type: 'USER_INPUT', content: '<USER_REQUEST>\n帮我定一下方案\n</USER_REQUEST>' },
     { step_index: 6, type: 'PLANNER_RESPONSE', content: reportText },
   ])
   const sameTurnStop = runAgyHook({
     hookEventName: 'Stop',
-    conversationId: 'agy-local',
+    conversationId: 'agy-remote',
     transcriptPath: stopTranscript,
     artifactDirectoryPath: artifactDir,
     cwd: '/repo',
@@ -323,10 +334,10 @@ test('PreToolUse ask_question 在远端/本机/未知模式下按阈值拦截，
   }, env)
   assert.deepEqual(sameTurnStop, { decision: '' })
 
-  // 即使本轮已用掉表现预算，密钥拦截与远端 localhost 拦截依然生效。
+  // 即使本轮已用掉表现预算，密钥拦截依然生效。
   const secStillDenied = runAgyHook({
     hookEventName: 'PreToolUse',
-    conversationId: 'agy-local',
+    conversationId: 'agy-remote',
     cwd: '/repo',
     toolCall: { id: 's1', name: 'run_command', args: { CommandLine: 'mp secret run -- node -e "1"' } },
   }, env)
@@ -337,7 +348,7 @@ test('Stop 读取 transcript_full.jsonl 完整内容并正确处理报告、loca
   const env = tempEnv()
   const logDir = mkdtempSync(join(tmpdir(), 'mp-agy-stop-'))
   const artifactDir = 'C:\\brain\\conv-stop'
-  const fullReport = '## 背景\n' + '完整对比说明。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
+  const fullReport = '## 背景\n## 现状\n' + '完整对比说明。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
 
   // transcript.jsonl 截断并标记 truncated_fields: ["content"]，完整内容仅在 transcript_full.jsonl。
   const transcriptPath = writeTranscript(logDir, [
@@ -405,6 +416,8 @@ test('Stop 读取 transcript_full.jsonl 完整内容并正确处理报告、loca
   }, env)
   assert.equal(remoteStop.decision, 'continue')
   assert.match(remoteStop.reason, /start --serve/)
+  assert.match(remoteStop.reason, /--foreground/)
+  assert.match(remoteStop.reason, /IsDaemon: true/)
 
   // 4) continuationActive / fullyIdle=false / 非 NO_TOOL_CALL 一律放行停止。
   for (const override of [
@@ -462,6 +475,8 @@ test('Stop 读取 transcript_full.jsonl 完整内容并正确处理报告、loca
   }, env)
   assert.equal(previewBlocked.decision, 'continue')
   assert.match(previewBlocked.reason, /mp start --port/)
+  assert.match(previewBlocked.reason, /--foreground/)
+  assert.match(previewBlocked.reason, /IsDaemon: true/)
 })
 
 test('mp remote on/off/status 自动识别 ANTIGRAVITY_CONVERSATION_ID', () => {
@@ -504,10 +519,12 @@ test('mp remote on/off/status 自动识别 ANTIGRAVITY_CONVERSATION_ID', () => {
   assert.equal(readDeviceMode(env), null)
 })
 
-test('install-antigravity-plugin.mjs 安装独立插件包、清理旧 hooks 并可直接运行', () => {
+test('install-antigravity-plugin.mjs 安装独立插件包（含 references/）、清理旧文件并可直接运行', () => {
   const dest = mkdtempSync(join(tmpdir(), 'mp-agy-install-'))
   mkdirSync(join(dest, 'hooks'), { recursive: true })
   writeFileSync(join(dest, 'hooks', 'obsolete-hook.mjs'), '// stale', 'utf8')
+  mkdirSync(join(dest, 'skills', 'mobile-preview', 'references'), { recursive: true })
+  writeFileSync(join(dest, 'skills', 'mobile-preview', 'references', 'stale.md'), '# stale', 'utf8')
 
   const res = spawnSync(process.execPath, [INSTALLER, '--dest', dest], {
     encoding: 'utf8',
@@ -521,8 +538,12 @@ test('install-antigravity-plugin.mjs 安装独立插件包、清理旧 hooks 并
   assert.ok(existsSync(join(dest, 'hooks', 'antigravity.mjs')))
   assert.ok(existsSync(join(dest, 'scripts', 'check-prerequisites.mjs')))
   assert.ok(existsSync(join(dest, 'skills', 'mobile-preview', 'SKILL.md')))
+  for (const ref of ['preview.md', 'credentials.md', 'pages.md']) {
+    assert.ok(existsSync(join(dest, 'skills', 'mobile-preview', 'references', ref)), `必须复制 references/${ref}`)
+  }
   assert.equal(existsSync(join(dest, 'hooks', 'hooks.json')), false, '不应把 Claude/Codex 的 hooks/hooks.json 拷入')
   assert.equal(existsSync(join(dest, 'hooks', 'obsolete-hook.mjs')), false, '过期 hook 脚本应被清理')
+  assert.equal(existsSync(join(dest, 'skills', 'mobile-preview', 'references', 'stale.md')), false, '过期 reference 应被清理')
 
   const env = tempEnv()
   writeSettings({ htmlReplies: true }, env)
@@ -538,16 +559,20 @@ test('antigravityDeliveryNote 根据平台生成正确的命令名与路径格�
   const win = antigravityDeliveryNote('C:\\a\\b\\', { remote: true, platform: 'win32' })
   assert.match(win, /C:\/a\/b\/scratch\//)
   assert.match(win, /mp\.cmd start --serve/)
+  assert.match(win, /--foreground/)
+  assert.match(win, /IsDaemon: true/)
 
   const posix = antigravityDeliveryNote('/tmp/brain/', { remote: false, platform: 'linux' })
   assert.match(posix, /\/tmp\/brain\/scratch\//)
   assert.match(posix, /\/tmp\/brain\/<name>\.html/)
+  assert.match(posix, /--foreground/)
+  assert.match(posix, /IsDaemon: true/)
 })
 
 test('子代理（无 USER_INPUT）在 Stop 时不被提示/设备确认劫持，但 PreToolUse 密钥拦截照旧生效', () => {
   const env = tempEnv()
   const logDir = mkdtempSync(join(tmpdir(), 'mp-agy-subagent-'))
-  const fullReport = '## 背景\n' + '内部对比结果。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
+  const fullReport = '## 背景\n## 范围\n' + '内部对比结果。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
   const transcriptPath = writeTranscript(logDir, [
     { step_index: 0, type: 'SYSTEM_MESSAGE', content: '<SYSTEM_MESSAGE>task from parent</SYSTEM_MESSAGE>' },
     { step_index: 1, type: 'PLANNER_RESPONSE', content: fullReport.slice(0, 120), truncated_fields: ['content'] },
@@ -582,7 +607,7 @@ test('子代理（无 USER_INPUT）在 Stop 时不被提示/设备确认劫持�
 test('Stop 置起 awaitingManualRemote 后，同轮后续或无输入的 PreInvocation 不得清空待确认状态，下一轮回答本机正常落盘', () => {
   const env = tempEnv()
   const logDir = mkdtempSync(join(tmpdir(), 'mp-agy-await-'))
-  const report = '## 背景\n' + '完整对比说明。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
+  const report = '## 背景\n## 范围\n' + '完整对比说明。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
   const t1 = writeTranscript(logDir, [
     { step_index: 10, type: 'USER_INPUT', content: '<USER_REQUEST>\n出报告\n</USER_REQUEST>' },
     { step_index: 11, type: 'PLANNER_RESPONSE', content: report },
@@ -650,7 +675,7 @@ test('Stop 置起 awaitingManualRemote 后，同轮后续或无输入的 PreInvo
 test('Antigravity 子代理（parentConversationId / SUBAGENT）豁免表现与设备确认拦截，密钥拦截照旧生效', () => {
   const env = tempEnv()
   const logDir = mkdtempSync(join(tmpdir(), 'mp-agy-sub-flag-'))
-  const report = '## 背景\n' + '完整对比说明。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
+  const report = '## 背景\n## 范围\n' + '完整对比说明。'.repeat(300) + '\n| 项 | 值 |\n| --- | --- |\n| A | 1 |\n## 结论'
   const transcriptPath = writeTranscript(logDir, [
     { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nparent prompt\n</USER_REQUEST>' },
     { step_index: 1, type: 'PLANNER_RESPONSE', content: report },
@@ -709,7 +734,7 @@ test('Antigravity 子代理（parentConversationId / SUBAGENT）豁免表现与�
   }
 })
 
-test('happy agy CLI 模式启用进程树扫描并在真实 PreInvocation 回合自动将全局翻为 remote', () => {
+test('happy agy CLI 模式启用进程树扫描并在真实 PreInvocation 回合自动将全局翻为 remote', async () => {
   const env = tempEnv()
   writeDeviceMode('local', {}, env)
 
@@ -720,7 +745,7 @@ test('happy agy CLI 模式启用进程树扫描并在真实 PreInvocation 回合
   ].join('\r\n')
 
   // 桌面端不会扫进程树，即使存在 fake tree 也不会误标远端。
-  const deskStart = handleSessionStart({
+  const deskStart = await handleSessionStart({
     hookEventName: 'SessionStart',
     conversationId: 'agy-desk',
     trajectorySource: 'CORTEX_TRAJECTORY_SOURCE_IDE',
@@ -729,7 +754,7 @@ test('happy agy CLI 模式启用进程树扫描并在真实 PreInvocation 回合
   assert.equal(readMark('agy-desk', env).remote, false)
 
   // CLI 模式下扫进程树命中 happy -> SessionStart 注入 REMOTE_CONTEXT，但自身不修改全局 device-mode.json。
-  const cliStart = handleSessionStart({
+  const cliStart = await handleSessionStart({
     hookEventName: 'SessionStart',
     conversationId: 'agy-happy-cli',
     trajectorySource: 'CORTEX_TRAJECTORY_SOURCE_CLI',
@@ -753,4 +778,17 @@ test('happy agy CLI 模式启用进程树扫描并在真实 PreInvocation 回合
     invocationNum: 1,
   }, env)
   assert.equal(readDeviceMode(env).mode, 'remote')
+})
+
+test('PreInvocation 普通本机回合走快路径，不读取 transcript 也不写盘', async () => {
+  const env = tempEnv()
+  const out = await handleAntigravityHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'agy-fast-path',
+    transcriptPath: join(env.MP_STATE_DIR, 'does-not-exist-transcript.jsonl'),
+    lastUserInput: '<USER_REQUEST>\n帮我看下报错\n</USER_REQUEST>',
+    invocationNum: 1,
+  }, env)
+  assert.deepEqual(out, {})
+  assert.equal(readMark('agy-fast-path', env), null)
 })

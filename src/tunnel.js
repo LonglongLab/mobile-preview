@@ -133,6 +133,80 @@ export function isAlive(pid) {
   }
 }
 
+export function holdForeground({
+  child = null,
+  pid = null,
+  onSignal = null,
+  pollMs = 300,
+  signalGraceMs = 2_000,
+  isAliveFn = isAlive,
+  win = WIN,
+} = {}) {
+  const targetPid = child?.pid ?? pid
+  if (!targetPid) return Promise.resolve()
+
+  return new Promise((resolve) => {
+    let settled = false
+    let poll = null
+    let grace = null
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      if (poll) clearInterval(poll)
+      if (grace) clearTimeout(grace)
+      child?.removeListener('exit', finish)
+      child?.removeListener('error', finish)
+      process.removeListener('SIGINT', handleSignal)
+      process.removeListener('SIGTERM', handleSignal)
+      resolve()
+    }
+
+    const handleSignal = () => {
+      if (settled) return
+      if (!child) {
+        finish()
+        return
+      }
+      if (!win) {
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          // already gone
+        }
+        grace = setTimeout(() => {
+          try { onSignal?.() } catch {}
+          finish()
+        }, signalGraceMs)
+        grace.unref?.()
+        return
+      }
+      try { onSignal?.() } catch {}
+      finish()
+    }
+
+    process.on('SIGINT', handleSignal)
+    process.on('SIGTERM', handleSignal)
+
+    if (child) {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        finish()
+        return
+      }
+      child.once('exit', finish)
+      child.once('error', finish)
+    } else {
+      if (!isAliveFn(targetPid)) {
+        finish()
+        return
+      }
+      poll = setInterval(() => {
+        if (!isAliveFn(targetPid)) finish()
+      }, pollMs)
+    }
+  })
+}
+
 // Every recorded process is reclaimed through its state file, so the one way
 // a cloudflared can outlive everything that knows about it is for its record
 // to disappear while it runs: a hard-killed daemon, a state file deleted by

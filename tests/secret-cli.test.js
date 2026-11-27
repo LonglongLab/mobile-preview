@@ -296,3 +296,71 @@ test('formatters 从不打印值，且链接独占一行', () => {
   assert.match(formatSecretStatus([{ ...s, stage: 'filled' }]), /"npm run deploy"/)
   assert.equal(formatSecretStatus([]), 'no active secret slot')
 })
+
+test('secret ask --id --foreground 提示忽略 --foreground 并立即返回，附着已有槽位时保持前台直至退出', async () => {
+  const { normalizeRoot, projectRoot } = await import('../src/secret-vault.js')
+  const cwd = normalizeRoot(process.cwd())
+  const root = projectRoot(cwd)
+  const holder = standIn()
+  const { id, handle } = await startDaemon({
+    projectRoot: root,
+    cwd,
+    ownerPid: holder.pid,
+    exitFn: () => holder.kill(),
+  })
+  try {
+    // 1) --id 追加用途时应忽略 --foreground 并立刻退出。
+    const { id: filledId, handle: filledHandle } = await startDaemon()
+    try {
+      await fill(filledId, filledHandle)
+      const reopen = await mp(['secret', 'ask', '--id', filledId, '--use', 'node check-fg.js', '--foreground', '--json'])
+      assert.equal(reopen.status, 0, reopen.stderr)
+      assert.match(reopen.stderr, /--foreground are ignored with --id/)
+      assert.equal(JSON.parse(reopen.stdout).reopen, true)
+    } finally {
+      filledHandle.dispose()
+    }
+
+    // 2) 附着同请求等待槽位时，--foreground 打印结果后保持运行，直到槽位被 forget。
+    const child = spawn(NODE, [
+      BIN, 'secret', 'ask',
+      '--purpose', '配置 OSS 上传',
+      '--field', 'OSS_KEY',
+      '--field', 'BUCKET:text',
+      '--use', ECHO_USE,
+      '--foreground', '--json',
+    ], {
+      env: { ...process.env, MP_STATE_DIR: dir },
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d })
+    child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d })
+    const done = new Promise((resolve) => {
+      child.on('close', (status, signal) => resolve({ status, signal }))
+    })
+    try {
+      const deadline = Date.now() + 20_000
+      while (!/"status":\s*"collecting"/.test(stdout) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      const payload = JSON.parse(stdout)
+      assert.equal(payload.id, id, stderr)
+
+      let exited = false
+      done.then(() => { exited = true })
+      await new Promise((r) => setTimeout(r, 250))
+      assert.equal(exited, false, '槽位还在时 --foreground CLI 必须保持运行')
+
+      const fg = await mp(['secret', 'forget', '--id', id])
+      assert.equal(fg.status, 0, fg.stderr)
+      const end = await done
+      assert.equal(end.status, 0, stderr)
+    } finally {
+      if (child.exitCode === null) child.kill()
+    }
+  } finally {
+    handle.dispose()
+  }
+})

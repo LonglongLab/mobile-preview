@@ -7,6 +7,29 @@
 <link rel="stylesheet" href="mp-kit.css" data-mp-kit>
 <style>
 .quote{font-size:15px;padding:8px 12px;border-left:4px solid var(--mp-rule);background:var(--mp-soft);border-radius:0 8px 8px 0;margin:0 0 12px}
+svg.split{width:100%;max-width:360px;height:auto;margin:0 auto;font-family:var(--mp-font)}
+.compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:12px}
+.side{padding:14px 16px;border-radius:12px;border:1px solid var(--mp-rule);background:var(--mp-bg);font-size:14.5px;color:var(--mp-muted)}
+.side-ok{border-color:color-mix(in srgb,var(--mp-ok) 35%,transparent);background:color-mix(in srgb,var(--mp-ok) 5.5%,var(--mp-bg))}
+.side-stop{border:1.5px dashed color-mix(in srgb,var(--mp-stop) 40%,transparent);background:color-mix(in srgb,var(--mp-stop) 5.5%,var(--mp-bg))}
+.side-head{display:block;font-size:12px;font-weight:700;letter-spacing:.02em;margin:0 0 6px}
+.side-ok .side-head{color:var(--mp-ok)}
+.side-stop .side-head{color:var(--mp-stop)}
+.compare mark{background:color-mix(in srgb,var(--mp-ask) 16%,transparent);color:var(--mp-fg);padding:0 .25em;border-radius:4px;box-shadow:inset 0 -2px 0 var(--mp-ask)}
+.cases{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:10px}
+.ratio{margin:0;padding:12px 14px;border-radius:12px;background:var(--mp-bg)}
+.ratio-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:0 0 10px}
+.ratio-label{font-size:13px;font-weight:500;color:var(--mp-muted)}
+.ratio-num{font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.02em;font-size:18px;color:var(--mp-fg);white-space:nowrap}
+.ratio-dots{display:flex;flex-wrap:wrap;gap:5px}
+.dot{width:12px;height:12px;border-radius:50%;border:2px solid var(--mp-accent)}
+.dot.hit{background:var(--mp-accent)}
+.ratio-ok .dot{border-color:var(--mp-ok)}
+.ratio-ok .dot.hit{background:var(--mp-ok)}
+.ratio-note{font-size:12.5px;color:var(--mp-muted);margin:8px 0 0}
+.kind{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;margin-right:8px;border-radius:6px;border:1px solid color-mix(in srgb,currentColor 25%,transparent);background:color-mix(in srgb,currentColor 8%,transparent);vertical-align:1px}
+.kind-ok{color:var(--mp-ok)}
+.kind-ai{color:var(--mp-ai)}
 </style>
 </head>
 <body>
@@ -15,36 +38,74 @@
 <figure>
   <figcaption>同一句话拆成两条去向</figcaption>
   <p class="quote">「现在是剪辑师，以后想转导演」</p>
-  <mp-flow>
-    <mp-node id="say">用户原话</mp-node>
-    <mp-node id="now" from="say" verb="写入档案" tone="ok">职位：剪辑师</mp-node>
-    <mp-node id="later" from="say" verb="留原话" tone="ask">计划：转导演</mp-node>
-  </mp-flow>
+  <svg class="split" viewBox="0 0 360 156" role="img" aria-label="用户原话拆成写入档案和留原话两条去向">
+    <path d="M180 46 C180 76 92 72 92 104" fill="none" stroke="var(--mp-ok)" stroke-width="2"/>
+    <path d="M180 46 C180 76 268 72 268 104" fill="none" stroke="var(--mp-ask)" stroke-width="2" stroke-dasharray="5 3"/>
+    <rect x="115" y="8" width="130" height="38" rx="10" fill="var(--mp-card)" stroke="var(--mp-rule)" stroke-width="1.5"/>
+    <text x="180" y="32" text-anchor="middle" fill="var(--mp-fg)" font-size="14" font-weight="600">用户原话</text>
+    <rect x="74" y="64" width="66" height="22" rx="11" fill="var(--mp-card)" stroke="var(--mp-rule)"/>
+    <text x="107" y="79" text-anchor="middle" fill="var(--mp-muted)" font-size="11.5" font-weight="500">写入档案</text>
+    <rect x="220" y="64" width="56" height="22" rx="11" fill="var(--mp-card)" stroke="var(--mp-rule)"/>
+    <text x="248" y="79" text-anchor="middle" fill="var(--mp-muted)" font-size="11.5" font-weight="500">留原话</text>
+    <rect x="14" y="106" width="156" height="42" rx="10" fill="color-mix(in srgb,var(--mp-ok) 8%,var(--mp-card))" stroke="var(--mp-ok)" stroke-width="1.75"/>
+    <text x="92" y="132" text-anchor="middle" fill="var(--mp-fg)" font-size="13.5" font-weight="600">✓ 职位：剪辑师</text>
+    <rect x="190" y="106" width="156" height="42" rx="10" fill="color-mix(in srgb,var(--mp-ask) 8%,var(--mp-card))" stroke="var(--mp-ask)" stroke-width="1.75" stroke-dasharray="5 3"/>
+    <text x="268" y="132" text-anchor="middle" fill="var(--mp-fg)" font-size="13.5" font-weight="600">? 计划：转导演</text>
+  </svg>
 </figure>
 
 <figure>
   <figcaption>首轮漏存了当前职位</figcaption>
-  <mp-compare>
-    <mp-side label="预期" tone="ok">档案：职位 = 剪辑师<br>原话：保留「以后想转导演」</mp-side>
-    <mp-side label="首轮实际" tone="stop">档案：职位 = <mark>未保存</mark><br>原话：已保留</mp-side>
-  </mp-compare>
+  <div class="compare">
+    <div class="side side-ok">
+      <span class="side-head">预期</span>
+      档案：职位 = 剪辑师<br>原话：保留「以后想转导演」
+    </div>
+    <div class="side side-stop">
+      <span class="side-head">首轮实际</span>
+      档案：职位 = <mark>未保存</mark><br>原话：已保留
+    </div>
+  </div>
 </figure>
 
 <figure>
   <figcaption>三组测试，各按自己的口径计数</figcaption>
-  <mp-cases>
-    <mp-ratio n="4" of="9" label="首轮直接保存" note="改动前"></mp-ratio>
-    <mp-ratio n="12" of="12" label="同批回放" tone="ok" note="同一批题"></mp-ratio>
-    <mp-ratio n="4" of="4" label="独立新题" tone="ok" note="小样本"></mp-ratio>
-  </mp-cases>
+  <div class="cases">
+    <div class="ratio">
+      <div class="ratio-head"><span class="ratio-label">首轮直接保存</span><span class="ratio-num">4/9</span></div>
+      <div class="ratio-dots" aria-hidden="true">
+        <span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span>
+        <span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="dot"></span>
+      </div>
+      <p class="ratio-note">改动前</p>
+    </div>
+    <div class="ratio ratio-ok">
+      <div class="ratio-head"><span class="ratio-label">同批回放</span><span class="ratio-num">12/12</span></div>
+      <div class="ratio-dots" aria-hidden="true">
+        <span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span>
+        <span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span>
+        <span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span>
+      </div>
+      <p class="ratio-note">同一批题</p>
+    </div>
+    <div class="ratio ratio-ok">
+      <div class="ratio-head"><span class="ratio-label">独立新题</span><span class="ratio-num">4/4</span></div>
+      <div class="ratio-dots" aria-hidden="true">
+        <span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span><span class="dot hit"></span>
+      </div>
+      <p class="ratio-note">小样本</p>
+    </div>
+  </div>
 </figure>
 
-<mp-evidence kind="观察" title="口径与限制">
+<details>
+  <summary><span class="kind kind-ok">观察</span>口径与限制</summary>
   <p>首轮 9 题是改动前的直接保存结果。回放用同一批 12 题，只说明改动对这批题有效。</p>
   <p>独立新题只有 4 道，样本太小，不能说明整体比例。</p>
-</mp-evidence>
-<mp-evidence kind="示例" title="这页是样例">
+</details>
+<details>
+  <summary><span class="kind kind-ai">示例</span>这页是样例</summary>
   <p>按方案里记录的数字重画，用来对照新画法。</p>
-</mp-evidence>
+</details>
 </body>
 </html>

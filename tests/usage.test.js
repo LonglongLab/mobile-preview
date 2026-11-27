@@ -197,11 +197,20 @@ function manualFiles() {
     .map((f) => [DOCS_DIR, GUIDE_DIR, ...f.split(SEP)])
 }
 
+function skillReferenceFiles() {
+  const dir = join(ROOT, 'plugins', 'mobile-preview', 'skills', 'mobile-preview', 'references')
+  return readdirSync(dir)
+    .map((f) => String(f))
+    .filter((f) => f.endsWith('.md'))
+    .map((f) => ['plugins', 'mobile-preview', 'skills', 'mobile-preview', 'references', f])
+}
+
 const DOC_FILES = [
   ['README.md'],
   ['skill', 'SKILL.md'],
   ['plugins', 'mobile-preview', 'README.md'],
   ['plugins', 'mobile-preview', 'skills', 'mobile-preview', 'SKILL.md'],
+  ...skillReferenceFiles(),
   ...manualFiles(),
 ]
 

@@ -43,6 +43,7 @@ Global: `-h, --help` shows help, `mp <command> --help` shows one command's optio
 | `--ttl <min>` | 30 | Minutes before the preview self-terminates, 1 to 1440 |
 | `--grace <min>` | same as `--ttl` | Minutes the link stays exchangeable after first use; `0` makes it one-shot |
 | `--dev` | off | Expose a dev server rather than a build, a larger attack surface |
+| `--foreground` | off | Stay in the foreground until the preview stops or expires (use with `IsDaemon: true` in hosts that kill child processes on command exit) |
 | `--json` | off | Print one machine-readable JSON object instead of prose |
 
 ## mp capture
@@ -82,7 +83,7 @@ When a substantial decision or HTML reply needs a device choice and the mode is 
 | `html on` | none | off | From now on a complex comparison, change or trade-off can be presented on one page; the chat gets one line of conclusion and the link |
 | `html off` | none | | Replies stay in the chat |
 | `html status` | none | | Show the switch |
-| `html build <file>` | `--out <file>` | `<name>.html` from `<name>.src.html` | Inline the mp figure kit and check the page. In Chromium, at phone and desktop width: a conclusion and figure, table or short list on the first screen, captions, up to 80 units before the subject and 120 per section including table cells, list items and comparison text, sideways scrolling, and every request the page makes (anything but data: is refused). Without Chromium only the structure is checked, and the output says so. Use `--json` for per-viewport section usage and headroom. `MP_VISUAL_CHECK=warn` downgrades visual failures only |
+| `html build <file>` | `--out <file>` | `<name>.html` from `<name>.src.html` | Inline the optional base stylesheet (`data-mp-kit`) and check the page. In Chromium, at phone and desktop width: visible conclusion and figure, table or short list on the first screen, sideways scrolling, and every request the page makes (anything but data: is refused; these block the build), plus non-blocking warnings for captions and prose budgets (200 units per section). Without Chromium only the structure is checked, and the output says so. Use `--json` for per-viewport section usage and headroom. `MP_VISUAL_CHECK=warn` downgrades blocking visual failures only |
 | | `--no-browser` | checked | Skip the Chromium check; only the structure is checked |
 | | `--json` | | Print one JSON object |
 
@@ -110,6 +111,7 @@ saved encrypted on this computer, then used at the level you picked (auto / one 
 | | `--id <id>` | none | Ask an existing slot to approve more uses or render targets without re-entering values |
 | | `--ttl <min>` | 120 | Minutes the values stay in memory once they arrive, 1 to 1440 |
 | | `--form-ttl <min>` | 30 | Minutes the form link stays open, 1 to 60 |
+| | `--foreground` | off | Stay in the foreground until the slot is forgotten or expires (use with long-lived commands such as Antigravity `IsDaemon: true`) |
 | `secret wait` | `--timeout <sec>` | 540 | Seconds before giving up; the link stays open regardless |
 | `secret run` | `--cwd <dir>` | current directory | Working directory, which must match the directory used to request the slot. Usage is `mp secret run [options] -- <command…>` |
 | | `--render <TPL=OUT>` | none | Write this approved config file before the command starts; delete it when the command exits |
@@ -131,6 +133,7 @@ saved encrypted on this computer, then used at the level you picked (auto / one 
 | | `--ttl <min>` | 120 | Minutes the answer stays readable, 1 to 1440 |
 | | `--form-ttl <min>` | 30 | Minutes the link stays open, 1 to 60 |
 | | `--local` | off | The user is at this computer: serve the page on 127.0.0.1 only, no tunnel, and print just that link |
+| | `--foreground` | off | Stay in the foreground until the interaction is closed or expires (use with long-lived commands such as Antigravity `IsDaemon: true`) |
 | `interaction wait` | `--timeout <sec>` | 540 | On timeout it reports "still waiting" and exits 0; the link stays open |
 | `interaction close` | `--all` | off | Close every question, including stale ones |
 

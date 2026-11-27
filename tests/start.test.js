@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { formatStartTimeout, tunnelWaitBudgetMs } from '../src/cli.js'
+import { formatStart, formatStartTimeout, tunnelWaitBudgetMs } from '../src/cli.js'
 
 const BIN = fileURLToPath(new URL('../src/bin.js', import.meta.url))
 const TOK = 'a'.repeat(43)
@@ -278,4 +278,56 @@ test('--serve 指到一个不存在的路径：当场说清楚，不去起 daemo
   assert.notEqual(r.code, 0)
   assert.match(r.stderr, /no such file or directory/)
   assert.equal(existsSync(join(dir, 'previews')), false, '连槽位都不该建')
+}))
+
+test('formatStart 在 foreground 模式下提示保持前台存活而不是后台无窗口', () => {
+  const out = formatStart({
+    tunnelUrl: URL_,
+    sessionToken: TOK,
+    expiresAt: Date.now() + 30 * 60_000,
+    dev: false,
+    foreground: true,
+  })
+  assert.match(out, /running in the foreground/)
+  assert.doesNotMatch(out, /running in the background/)
+})
+
+test('start --foreground 立即输出链接并保持前台运行，直到 daemon 退出才以 0 结束', () => withFixture(async (dir, dummy) => {
+  patchState(dir, 4321, {
+    ...READY, daemonPid: dummy.pid, tunnelPid: dummy.pid, targetPort: 4321,
+  })
+
+  const run = runMp(dir, ['start', '--port', '4321', '--foreground'])
+  await seen(run, /running in the foreground/)
+  assert.ok(run.output().includes(`${URL_}/?__mp_token=${TOK}`))
+
+  let exited = false
+  run.done.then(() => { exited = true })
+  await new Promise((r) => setTimeout(r, 250))
+  assert.equal(exited, false, 'daemon 还在时 --foreground 进程必须继续活着')
+
+  dummy.kill()
+  const { code } = await run.done
+  assert.equal(code, 0)
+}))
+
+test('start --foreground --json 对 establishing 预览在就绪后立刻吐 JSON，并等 daemon 退出再结束', () => withFixture(async (dir, dummy) => {
+  patchState(dir, 4321, {
+    daemonPid: dummy.pid, targetPort: 4321, stage: 'connecting', attempt: 1, tries: 4,
+  })
+
+  const run = runMp(dir, ['start', '--port', '4321', '--foreground', '--json'])
+  await seen(run, /already starting/)
+  patchState(dir, 4321, READY)
+  await seen(run, /"status":\s*"ready"/)
+
+  let exited = false
+  run.done.then(() => { exited = true })
+  await new Promise((r) => setTimeout(r, 250))
+  assert.equal(exited, false)
+
+  dummy.kill()
+  const { code, stdout } = await run.done
+  assert.equal(code, 0)
+  assert.equal(JSON.parse(stdout).url, `${URL_}/?__mp_token=${TOK}`)
 }))

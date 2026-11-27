@@ -2,7 +2,7 @@ import {
   copyFileSync, existsSync, mkdirSync, readdirSync, rmSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -23,6 +23,17 @@ function parseArgs(argv) {
   return { source, dest }
 }
 
+function collectFiles(rootDir, baseDir = rootDir) {
+  if (!existsSync(rootDir)) return []
+  const out = []
+  for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
+    const abs = join(rootDir, entry.name)
+    if (entry.isDirectory()) out.push(...collectFiles(abs, baseDir))
+    else if (entry.isFile()) out.push(relative(baseDir, abs).replaceAll('\\', '/'))
+  }
+  return out.sort()
+}
+
 export function installAntigravityPlugin({
   source = DEFAULT_SOURCE,
   dest = DEFAULT_DEST,
@@ -35,12 +46,16 @@ export function installAntigravityPlugin({
     .filter((name) => name.endsWith('.mjs'))
     .sort()
 
+  const skillRelDir = join('skills', 'mobile-preview')
+  const skillFiles = collectFiles(join(srcRoot, skillRelDir))
+    .map((rel) => join(skillRelDir, rel))
+
   const files = [
     ['plugin.json', 'plugin.json'],
     ['hooks.json', 'hooks.json'],
     ...hookModules.map((name) => [join('hooks', name), join('hooks', name)]),
     [join('scripts', 'check-prerequisites.mjs'), join('scripts', 'check-prerequisites.mjs')],
-    [join('skills', 'mobile-preview', 'SKILL.md'), join('skills', 'mobile-preview', 'SKILL.md')],
+    ...skillFiles.map((rel) => [rel, rel]),
   ]
 
   for (const [relSrc] of files) {
@@ -59,14 +74,30 @@ export function installAntigravityPlugin({
     copied.push(relDst.replaceAll('\\', '/'))
   }
 
+  const removed = []
   const dstHooksDir = join(dstRoot, 'hooks')
   const expectedHooks = new Set(hookModules)
-  const removed = []
   if (existsSync(dstHooksDir)) {
     for (const name of readdirSync(dstHooksDir)) {
       if (name.endsWith('.mjs') && !expectedHooks.has(name)) {
         rmSync(join(dstHooksDir, name), { force: true })
         removed.push(`hooks/${name}`)
+      }
+    }
+  }
+
+  const dstRefsDir = join(dstRoot, 'skills', 'mobile-preview', 'references')
+  const expectedRefs = new Set(
+    skillFiles
+      .map((rel) => rel.replaceAll('\\', '/'))
+      .filter((rel) => rel.startsWith('skills/mobile-preview/references/'))
+      .map((rel) => rel.slice('skills/mobile-preview/references/'.length)),
+  )
+  if (existsSync(dstRefsDir)) {
+    for (const name of collectFiles(dstRefsDir)) {
+      if (!expectedRefs.has(name)) {
+        rmSync(join(dstRefsDir, name), { force: true })
+        removed.push(`skills/mobile-preview/references/${name}`)
       }
     }
   }

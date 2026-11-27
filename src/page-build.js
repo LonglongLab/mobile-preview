@@ -4,12 +4,12 @@
 // used to disagree — `build` refused a page that scrolled 550px sideways on a
 // phone, `ask` served it — because each ran its own subset of the checks.
 //
-// The model writes `<name>.src.html` freely and links the kit. Validation puts
-// in the kit, then checks the result: the interaction contract, the bare
-// structure, and — when a Chromium is there — everything else on exactly the
-// HTML that will be delivered (page-browser.js). `build`
-// writes `<name>.html` only when nothing blocks, so a half-fixed page can
-// never be the one that gets shared.
+// The model writes `<name>.src.html` freely and may link the optional base
+// stylesheet (`data-mp-kit`). Validation inlines it when linked, then checks
+// the result: the interaction contract, the bare structure, and — when a
+// Chromium is there — everything else on exactly the HTML that will be
+// delivered (page-browser.js). `build` writes `<name>.html` only when nothing
+// blocks, so a half-fixed page can never be the one that gets shared.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { buildPage, checkPage } from './interaction-page.js'

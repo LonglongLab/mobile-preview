@@ -13,10 +13,15 @@ after(ws.cleanup)
 let missing = null
 before(async () => { missing = await browserMissing() })
 
-// Everything the check says about a page, in one string.
+// Everything that blocks delivery, in one string.
 async function verdict(html, opts = {}) {
   const r = await checkInBrowser(inlineKit(html), { expectSubject: true, ...opts })
   return [...r.problems, ...r.looks].join(' | ')
+}
+async function advisory(html, opts = {}) {
+  const r = await checkInBrowser(inlineKit(html), { expectSubject: true, ...opts })
+  assert.deepEqual([...r.problems, ...r.looks], [])
+  return r.warnings.join(' | ')
 }
 const H1 = '<h1>只有拿不准的才问你</h1>'
 // ---- resources: whatever the page really requests, and nothing else ----
@@ -85,55 +90,44 @@ test('an h1 in a template, hidden, folded, hidden by CSS or off screen is refuse
   }
 })
 
-test('the h1 actually shown decides: in a caption, or after hidden and off-screen ones; its length counts', async (t) => {
+test('the h1 actually shown decides: in a caption, or after hidden and off-screen ones; long headings warn without blocking', async (t) => {
   if (missing) return t.skip(missing)
   const long = Array.from({ length: 45 }, (_, i) => `word${i}`).join(' ')
   const head = '<style>html,body{overflow-x:hidden}.gone{display:none}.up{position:relative;top:-300px}</style>'
   assert.equal(await verdict(page(`<figure><figcaption><h1>只有拿不准的才问你</h1></figcaption>${SVG}</figure>`)), '')
   assert.equal(await verdict(page(`<template><h1>旧</h1></template><h1 hidden>草稿</h1><h1 class="up">屏外</h1>`
     + `<h1 class="gone">${long}</h1>${H1}${FIG}`, { head })), '')
-  assert.match(await verdict(page(`<h1 class="gone">短</h1><h1>${long}</h1>${FIG}`, { head })), /the visible `<h1>` is 45 words/)
-  assert.match(await verdict(page(`<figure><figcaption><h1>${long}</h1></figcaption>${SVG}</figure>`)), /the visible `<h1>` is 45 words/)
+  assert.match(await advisory(page(`<h1 class="gone">短</h1><h1>${long}</h1>${FIG}`, { head })), /the visible `<h1>` is 45 words/)
+  assert.match(await advisory(page(`<figure><figcaption><h1>${long}</h1></figcaption>${SVG}</figure>`)), /the visible `<h1>` is 45 words/)
 })
 // ---- open prose: what is rendered when the page opens ----
 
-test('prose counts what is open: open folds in full, closed ones by their summary, whatever their title says', async (t) => {
+test('prose counts what is open (warns past budget, never blocks): open folds in full, closed ones by summary', async (t) => {
   if (missing) return t.skip(missing)
-  const at = (fold) => verdict(page(`${H1}${FIG}${fold}`))
-  for (const body of [`<p>${'word '.repeat(200)}</p>`, `<p>${'测试口径说明'.repeat(30)}</p>`]) {
+  const at = (fold) => advisory(page(`${H1}${FIG}${fold}`))
+  for (const body of [`<p>${'word '.repeat(220)}</p>`, `<p>${'测试口径说明'.repeat(40)}</p>`]) {
     for (const f of [`<details open><summary>细节</summary>${body}</details>`, `<details open="false"><summary>细节</summary>${body}</details>`,
-      `<mp-evidence kind="观察" title="口径" open>${body}</mp-evidence>`, `<h2>细节</h2>${body}`]) {
+      `<h2>细节</h2>${body}`]) {
       assert.match(await at(f), /words of unfolded prose/, f.slice(0, 40))
     }
     for (const f of [`<details title="click to open details"><summary>细节</summary>${body}</details>`,
-      `<details class="open"><summary>细节</summary>${body}</details>`, `<mp-evidence kind="观察" title="open me">${body}</mp-evidence>`]) {
+      `<details class="open"><summary>细节</summary>${body}</details>`]) {
       assert.equal(await at(f), '', f.slice(0, 40))
     }
   }
-  assert.match(await at(`<details><summary>${'摘要很长'.repeat(40)}</summary>x</details>`), /unfolded prose/)
-  assert.equal(await at(`<details><summary>细节</summary>${'隐藏的直接文本'.repeat(30)}</details>`), '')
-  assert.match(await verdict(page(`${H1}<p>${'先读这一段背景说明。'.repeat(12)}</p>${FIG}`)), /words come before the first subject/)
+  assert.match(await at(`<details><summary>${'摘要很长'.repeat(55)}</summary>x</details>`), /unfolded prose/)
+  assert.equal(await at(`<details><summary>细节</summary>${'隐藏的直接文本'.repeat(35)}</details>`), '')
+  assert.match(await advisory(page(`${H1}<p>${'先读这一段背景说明。'.repeat(12)}</p>${FIG}`)), /words come before the first subject/)
 })
 
-// ---- figures and kit components ----
+// ---- figures and captions ----
 
-test('captions, kit placement and component attributes', async (t) => {
+test('missing or long figcaptions warn without blocking the build', async (t) => {
   if (missing) return t.skip(missing)
-  assert.match(await verdict(page(`${H1}<figure>${SVG}</figure>`)), /figure 1 has no `<figcaption>`/)
-  assert.match(await verdict(page(`${H1}<figure><figcaption>${'太长的图注'.repeat(10)}</figcaption>${SVG}</figure>`)), /caption is \d+ words/)
-  assert.match(await verdict(page(`${H1}${FIG}<figure><figcaption>三个</figcaption><mp-cases>`
-    + `<figure><figcaption>一</figcaption>${SVG}</figure><figure>${SVG}</figure></mp-cases></figure>`)), /figure 4 has no `<figcaption>`/)
-  assert.match(await verdict(page(`${H1}${FIG}<mp-compare><mp-side label="a">x</mp-side></mp-compare>`)), /`<mp-compare>` is not inside a `<figure>`/)
-  const flow = (nodes) => page(`${H1}<figure><figcaption>流程</figcaption><mp-flow>${nodes}</mp-flow></figure>`)
-  assert.match(await verdict(flow('<mp-node id="a">申请</mp-node><mp-node from="nope">放行</mp-node>')), /node ids that do not exist: nope/)
-  const r = await checkInBrowser(inlineKit(flow('<mp-node id="a">申请</mp-node>'
-    + Array.from({ length: 6 }, (_, i) => `<mp-node from="a">规则已经覆盖这个用途所以直接放行${i}</mp-node>`).join(''))))
-  assert.match(r.warnings.join(' '), /7 nodes/)
-  assert.match(r.warnings.join(' '), /labels over 12 words/)
-  const fig = (x) => page(`${H1}<figure><figcaption>数字</figcaption>${x}</figure>`)
-  assert.match(await verdict(fig('<mp-ratio n="4" label="首轮"></mp-ratio>')), /needs both `n` and `of`/)
-  assert.match(await verdict(fig('<mp-bars><mp-bar>回放</mp-bar></mp-bars>')), /needs a `value`/)
-  assert.equal(await verdict(fig('<mp-ratio n="4" of="9" label="首轮"></mp-ratio>')), '')
+  assert.match(await advisory(page(`${H1}<figure>${SVG}</figure>`)), /figure 1 has no `<figcaption>`/)
+  assert.match(await advisory(page(`${H1}<figure><figcaption>${'太长的图注'.repeat(10)}</figcaption>${SVG}</figure>`)), /caption is \d+ words/)
+  assert.match(await advisory(page(`${H1}${FIG}<figure><figcaption>三个</figcaption><div class="cases">`
+    + `<figure><figcaption>一</figcaption>${SVG}</figure><figure>${SVG}</figure></div></figure>`)), /figure 4 has no `<figcaption>`/)
 })
 
 test('a page that scrolls sideways is refused at phone width', async (t) => {
@@ -176,92 +170,40 @@ test('visible data and section budget are checked independently of subject type'
   const tallHead = '<table><thead><tr><th style="height:900px">表头</th></tr></thead><tbody><tr><td>数据</td></tr></tbody></table>'
   assert.match((await at(tallHead)).looks.join(' '), /first visible subject is .*not on the first screen/)
 
-  // Exact 80/120 boundary and isolated before-subject vs section-budget failures.
-  const accepted = await at('<p>' + '字'.repeat(80) + '</p>' + table('字'.repeat(40)))
+  // Exact 80/200 boundary and non-blocking before-subject vs section-budget warnings.
+  const accepted = await at('<p>' + '字'.repeat(80) + '</p>' + table('字'.repeat(120)))
   assert.deepEqual(accepted.looks, [])
+  assert.deepEqual(accepted.warnings, [])
   for (const [first] of budgetsOf(accepted)) {
-    assert.equal(first.used, 120)
+    assert.equal(first.used, 200)
     assert.equal(first.remaining, 0)
   }
   const tooLongLead = await at('<p>' + '字'.repeat(81) + '</p>' + table('字'.repeat(30)))
-  assert.match(tooLongLead.looks.join(' '), /81 words come before/)
-  assert.doesNotMatch(tooLongLead.looks.join(' '), /unfolded prose/)
+  assert.deepEqual(tooLongLead.looks, [])
+  assert.match(tooLongLead.warnings.join(' '), /81 words come before/)
+  assert.doesNotMatch(tooLongLead.warnings.join(' '), /unfolded prose/)
 
-  const tooLongSection = await at(table('字'.repeat(121)))
-  assert.doesNotMatch(tooLongSection.looks.join(' '), /words come before/)
-  assert.match(tooLongSection.looks.join(' '), /121 words of unfolded prose/)
+  const tooLongSection = await at(table('字'.repeat(201)))
+  assert.deepEqual(tooLongSection.looks, [])
+  assert.doesNotMatch(tooLongSection.warnings.join(' '), /words come before/)
+  assert.match(tooLongSection.warnings.join(' '), /201 words of unfolded prose/)
 
-  // mp-side labels and body prose share the budget; mp-ratio inside mp-cases stays excluded,
-  // while raw prose inside mp-cases is still counted.
-  const comparison = '<figure><figcaption>示例</figcaption><mp-compare><mp-side label="之前"><p>已有</p></mp-side></mp-compare>'
-    + '<mp-cases><mp-ratio n="4" of="9" label="首轮直接保存" note="改动前"></mp-ratio></mp-cases></figure>'
+  // Prose inside a figure shares the budget, while inline SVG text stays excluded.
+  const comparison = '<figure><figcaption>示例</figcaption><div class="compare"><p>之前已有</p></div>'
+    + '<svg viewBox="0 0 10 10" width="40" height="40"><text>忽略文字</text></svg></figure>'
   const measured = await at('<ul><li>变化</li></ul>' + comparison)
   assert.deepEqual(measured.looks, [])
   for (const [first] of budgetsOf(measured)) assert.equal(first.used, 6)
 
-  const casesProse = await at('<figure><figcaption>卡片</figcaption><mp-cases><p>' + '图'.repeat(121) + '</p></mp-cases></figure>')
-  assert.match(casesProse.looks.join(' '), /121 words of unfolded prose/)
+  const casesProse = await at('<figure><figcaption>卡片</figcaption><div><p>' + '图'.repeat(201) + '</p></div></figure>')
+  assert.deepEqual(casesProse.looks, [])
+  assert.match(casesProse.warnings.join(' '), /201 words of unfolded prose/)
 
   // <section><h2> does not emit a phantom empty section, and trailing siblings after </section> stay separate.
-  const structured = await at(table('变化') + '<section><h2>决定</h2><p>选项</p></section><mp-evidence kind="示例" title="样例"><p>折叠</p></mp-evidence>')
+  const structured = await at(table('变化') + '<section><h2>决定</h2><p>选项</p></section><details><summary>示例样例</summary><p>折叠</p></details>')
   assert.deepEqual(structured.looks, [])
   for (const sections of budgetsOf(structured)) {
     assert.equal(sections.length, 3)
     assert.deepEqual(sections.map((s) => [s.heading, s.used]), [[null, 2], ['决定', 4], [null, 4]])
-  }
-})
-
-test('mp-bars respects per-bar max, shared scale, and avoids duplicate ::after fallback text', async (t) => {
-  if (missing) return t.skip(missing)
-  const { chromium } = await import('playwright')
-  const executablePath = findBrowserExecutable()
-  const browser = await chromium.launch(executablePath ? { executablePath } : {})
-  try {
-    const html = inlineKit(page(`${H1}
-      <figure id="per-bar">
-        <figcaption>各自有独立分母</figcaption>
-        <mp-bars>
-          <mp-bar value="34" max="34" unit="/34">单元测试</mp-bar>
-          <mp-bar value="20" max="20" unit="/20">核心格式</mp-bar>
-          <mp-bar value="6" max="6" unit="/6">遗留契约</mp-bar>
-          <mp-bar value="3" max="6" unit="/6">部分通过</mp-bar>
-        </mp-bars>
-      </figure>
-      <figure id="shared">
-        <figcaption>同尺度比较</figcaption>
-        <mp-bars>
-          <mp-bar value="34" unit="ms">慢</mp-bar>
-          <mp-bar value="17" unit="ms">快</mp-bar>
-        </mp-bars>
-      </figure>
-      <figure id="container-max">
-        <figcaption>容器统一上限</figcaption>
-        <mp-bars max="100">
-          <mp-bar value="25" unit="%">占比</mp-bar>
-        </mp-bars>
-      </figure>`))
-    const p = await browser.newPage({ viewport: { width: 1280, height: 800 } })
-    await p.setContent(html, { waitUntil: 'load' })
-    const result = await p.evaluate(() => {
-      const readBars = (figId) => [...document.querySelectorAll(`#${figId} mp-bar`)].map((bar) => ({
-        width: bar.querySelector('.mp-bar-fill')?.style.width || '',
-        ready: bar.getAttribute('data-mp-kit-ready'),
-        afterContent: getComputedStyle(bar, '::after').content,
-      }))
-      return {
-        perBar: readBars('per-bar'),
-        shared: readBars('shared'),
-        containerMax: readBars('container-max'),
-      }
-    })
-    assert.deepEqual(result.perBar.map((b) => b.width), ['100%', '100%', '100%', '50%'])
-    assert.deepEqual(result.shared.map((b) => b.width), ['100%', '50%'])
-    assert.deepEqual(result.containerMax.map((b) => b.width), ['25%'])
-    for (const bar of [...result.perBar, ...result.shared, ...result.containerMax]) {
-      assert.equal(bar.ready, '1')
-      assert.equal(bar.afterContent, 'none')
-    }
-  } finally {
-    await browser.close()
   }
 })

@@ -424,28 +424,27 @@ test('hook 进程真的会输出 deny，且带上理由', () => {
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /mp interaction ask/)
 })
 
-test('没有会话标记时，普通设计偏好问题不触发设备确认', () => {
-  const env = tempEnv()
-  const res = runHook('ask-question.mjs', { session_id: 's-unknown', ...bigChoice }, env)
+test('未知和本机模式不拦截原生提问工具，仅明确远端模式拦截重型提问', () => {
+  const unknownEnv = tempEnv()
+  writeMark('s-unknown', { remote: false }, unknownEnv)
+  for (const input of [bigChoice, essayChoice]) {
+    const res = runHook('ask-question.mjs', { session_id: 's-unknown', ...input }, unknownEnv)
+    assert.equal(res.status, 0, res.stderr)
+    assert.equal(res.stdout.trim(), '')
+    assert.equal(readMark('s-unknown', unknownEnv)?.awaitingManualRemote, undefined)
+  }
 
-  assert.equal(res.status, 0, res.stderr)
-  assert.equal(res.stdout.trim(), '')
-  assert.equal(readMark('s-unknown', env)?.awaitingManualRemote, undefined)
-})
+  const localEnv = tempEnv()
+  writeMark('s-local', { manualRemote: false }, localEnv)
+  assert.equal(runHook('ask-question.mjs', { session_id: 's-local', ...essayChoice }, localEnv).stdout.trim(), '')
 
-test('确需 HTML 交互页时才确认未知设备，已知模式直接使用对应页面', () => {
-  const env = tempEnv()
-  writeMark('s-choice', { remote: false }, env)
-  const input = { session_id: 's-choice', ...essayChoice }
-  const unknown = runHook('ask-question.mjs', input, env)
-  assert.equal(unknown.status, 0, unknown.stderr)
-  assert.match(JSON.parse(unknown.stdout).hookSpecificOutput.permissionDecisionReason, /mp remote on/)
-  assert.equal(readMark('s-choice', env).awaitingManualRemote, true)
-
-  writeMark('s-choice', { manualRemote: false }, env)
-  assert.match(JSON.parse(runHook('ask-question.mjs', input, env).stdout).hookSpecificOutput.permissionDecisionReason, /mp interaction ask --local/)
-  writeMark('s-choice', { manualRemote: true }, env)
-  assert.match(JSON.parse(runHook('ask-question.mjs', input, env).stdout).hookSpecificOutput.permissionDecisionReason, /mp interaction ask/)
+  const remoteEnv = tempEnv()
+  writeMark('s-remote-ask', { manualRemote: true }, remoteEnv)
+  assert.match(
+    JSON.parse(runHook('ask-question.mjs', { session_id: 's-remote-ask', ...bigChoice }, remoteEnv).stdout)
+      .hookSpecificOutput.permissionDecisionReason,
+    /mp interaction ask/,
+  )
 })
 
 // ---- 第三层：Stop 兜底 ----
@@ -468,11 +467,17 @@ test('短消息、不问问题的长消息都不拦', () => {
   assert.equal(looksLikeAnUnansweredDecision(`${'说明。'.repeat(600)}已经按这个做了。`), false)
 })
 
-test('结尾是列表而不是问号的，也算在问', () => {
-  const enumerated = `${'背景说明。'.repeat(320)}
+test('结尾是普通总结列表且无选择问词时不误判；明确要求挑选项的列表才算在问', () => {
+  const summaryBullets = `${'背景说明。'.repeat(320)}
 - 维持现状
 - 原地改成新契约`
-  assert.equal(looksLikeAnUnansweredDecision(enumerated), true)
+  assert.equal(looksLikeAnUnansweredDecision(summaryBullets), false)
+
+  const promptBullets = `${'背景说明。'.repeat(320)}
+请优先选择以下方案之一：
+- 维持现状
+- 原地改成新契约`
+  assert.equal(looksLikeAnUnansweredDecision(promptBullets), true)
 })
 
 test('长篇方案末尾只问一句「开始吗」不拦——一个按钮的页面比打个「好」还慢', () => {
@@ -739,7 +744,7 @@ test('会话和 Stop 提示允许图、表格和清单，并要求在第一张�
 test('中文的长篇和英文的长篇被同等对待——不然这道兜底对中文用户等于没装', () => {
   // 同一段话的两种语言。字符数差三倍，要读的东西一样多。
   const zh = `${'把这几条排一下优先级，每条我都写清楚了代价。'.repeat(40)}\n\n你想先做哪个？`
-  const en = `${'Please rank these items, I have written out the cost of each one. '.repeat(24)}\n\nWhich would you like first?`
+  const en = `${'Please rank these items, I have written out the cost of each one. '.repeat(38)}\n\nWhich would you like first?`
 
   assert.ok(zh.length < 1_000, '这段中文只有几百个字符，按字符数根本够不着门槛')
   assert.equal(looksLikeAnUnansweredDecision(zh), true, '中文的长篇也要拦')
@@ -790,19 +795,17 @@ test('明确在本机的会话不再为 localhost 被推去开公网隧道', () 
 test('设备确认最多问两次，之后不再问；兜底命令给出全局与单会话写法', () => {
   const env = tempEnv()
   writeMark('s-ask', { remote: false }, env)
-  const input = { session_id: 's-ask', ...essayChoice }
-  const first = runHook('ask-question.mjs', input, env)
-  const firstReason = JSON.parse(first.stdout).hookSpecificOutput.permissionDecisionReason
+  writeSettings({ htmlReplies: true }, env)
+  const first = runHook('stop.mjs', { session_id: 's-ask', turn_id: 't1', last_assistant_message: REPORT }, env)
+  const firstReason = JSON.parse(first.stdout).reason
   assert.match(firstReason, /mp remote on/)
   assert.match(firstReason, /--session s-ask/)
-  writeSettings({ htmlReplies: true }, env)
-  const second = runHook('stop.mjs', { session_id: 's-ask', last_assistant_message: REPORT }, env)
+  const second = runHook('stop.mjs', { session_id: 's-ask', turn_id: 't2', last_assistant_message: REPORT }, env)
   const secondReason = JSON.parse(second.stdout).reason
   assert.match(secondReason, /mp remote off/)
   assert.match(secondReason, /--session s-ask/)
   assert.equal(readMark('s-ask', env).confirmAsks, 2)
-  assert.equal(runHook('ask-question.mjs', input, env).stdout.trim(), '')
-  const afterCap = runHook('stop.mjs', { session_id: 's-ask', last_assistant_message: REPORT }, env)
+  const afterCap = runHook('stop.mjs', { session_id: 's-ask', turn_id: 't3', last_assistant_message: REPORT }, env)
   assert.doesNotMatch(afterCap.stdout, /Device unknown|mp remote on|mp remote off/)
   assert.deepEqual(remoteStatus(readMark('s-ask', env), env), { remote: false, confirmed: true, local: false })
 })
@@ -860,34 +863,35 @@ const essayChoice = {
   },
 }
 
-test('本机的提问门槛更高：三个带段落说明的选项才拦，一句话说明的留给自带选择器', () => {
+test('本机和未确认模式都不拦截自带选择器，只有远端重型提问才拦', () => {
   assert.equal(askDecide(bigChoice, { local: true }), null)
-  const v = askDecide(essayChoice, { local: true })
+  assert.equal(askDecide(essayChoice, { local: true }), null)
+  assert.equal(askDecide(essayChoice, { remote: false, confirmed: true }), null)
+  const v = askDecide(essayChoice, { remote: true })
   assert.ok(v)
-  assert.match(v.deny, /mp interaction ask --local/)
-  assert.equal(askDecide(essayChoice, { remote: false, confirmed: true }), null, '不是明确本机就不动')
+  assert.match(v.deny, /mp interaction ask/)
 })
 
 // ---- mp html on：复杂回复写成页面 ----
 
 const REPORT = `## 背景
-${'这次排查从日志开始，逐层往下看。'.repeat(40)}
+${'这次排查从日志开始，逐层往下看。'.repeat(70)}
 ## 对比
 | 方案 | 成本 | 风险 |
 |---|---|---|
 | A | 低 | 中 |
 | B | 高 | 低 |
 ## 结论
-${'所以最后改的是配置，而不是代码。'.repeat(20)}`
+${'所以最后改的是配置，而不是代码。'.repeat(40)}`
 
 test('复杂回复的判断：够长且有表格或多个小节；纯长文要再长得多', () => {
   assert.equal(looksLikeAComplexReply(REPORT), true)
-  assert.equal(looksLikeAComplexReply('## a\n## b\n## c\n短。'), false, '短的不算，哪怕有小节')
-  assert.equal(looksLikeAComplexReply('说明。'.repeat(500)), false, '没结构、不算特别长的不算')
-  assert.equal(looksLikeAComplexReply('说明。'.repeat(1100)), true, '特别长的不看结构')
+  assert.equal(looksLikeAComplexReply('## a\n## b\n## c\n## d\n短。'), false, '短的不算，哪怕有小节')
+  assert.equal(looksLikeAComplexReply('说明。'.repeat(800)), false, '没结构、不算特别长的不算')
+  assert.equal(looksLikeAComplexReply('说明。'.repeat(2100)), true, '特别长的不看结构')
 })
 
-test('开关关着时复杂回复不拦；开着时本机给文件、远端给 mp start --serve', () => {
+test('开关关着时复杂回复不拦；开着时本机给文件、远端给 mp start --serve，且每会话最多拦两次', () => {
   assert.equal(stopDecide({ last_assistant_message: REPORT }, { local: true }), null)
   const local = stopDecide({ last_assistant_message: REPORT }, { local: true, html: true })
   assert.equal(local.kind, 'report')
@@ -896,19 +900,25 @@ test('开关关着时复杂回复不拦；开着时本机给文件、远端给 m
   assert.match(local.block, /not worth a page/, '给一条退出的路')
   const remote = stopDecide({ last_assistant_message: REPORT }, { remote: true, html: true })
   assert.match(remote.block, /mp start --serve/)
+  assert.equal(stopDecide({ last_assistant_message: REPORT }, { local: true, html: true, reportBlocks: 2 }), null)
   assert.equal(stopDecide({ last_assistant_message: REPORT, stop_hook_active: true }, { local: true, html: true }), null)
   assert.equal(stopDecide({ last_assistant_message: '改好了。' }, { local: true, html: true }), null)
 })
 
-test('开关存在状态目录里，Stop 进程读得到，且不占决策的两次额度', () => {
+test('开关存在状态目录里，Stop 进程读得到，不占决策两次额度，且报告拦截最多两次', () => {
   const env = tempEnv()
   writeMark('s-html', { manualRemote: false, blocks: 2 }, env)
   assert.equal(runHook('stop.mjs', { session_id: 's-html', last_assistant_message: REPORT }, env).stdout.trim(), '')
   writeSettings({ htmlReplies: true }, env)
   assert.equal(htmlRepliesOn(env), true)
-  const res = runHook('stop.mjs', { session_id: 's-html', last_assistant_message: REPORT }, env)
-  assert.equal(JSON.parse(res.stdout).decision, 'block')
+  const res1 = runHook('stop.mjs', { session_id: 's-html', turn_id: 'r1', last_assistant_message: REPORT }, env)
+  assert.equal(JSON.parse(res1.stdout).decision, 'block')
   assert.equal(readMark('s-html', env).blocks, 2)
+  assert.equal(readMark('s-html', env).reportBlocks, 1)
+  const res2 = runHook('stop.mjs', { session_id: 's-html', turn_id: 'r2', last_assistant_message: REPORT }, env)
+  assert.equal(JSON.parse(res2.stdout).decision, 'block')
+  assert.equal(readMark('s-html', env).reportBlocks, 2)
+  assert.equal(runHook('stop.mjs', { session_id: 's-html', turn_id: 'r3', last_assistant_message: REPORT }, env).stdout.trim(), '')
 })
 
 test('mp html on/off/status 写的就是 hook 读的那个开关', () => {
@@ -949,7 +959,7 @@ test('Codex 未知来源连续交付本地链接不触发远程钩子，显式�
 })
 
 test('确需 HTML 报告时确认未知设备，不自动要求公网隧道', () => {
-  const message = '# A\n' + '说明'.repeat(900) + '\n## B\n## C\n'
+  const message = '# A\n## B\n## C\n## D\n' + '说明'.repeat(900)
   const verdict = stopDecide({ last_assistant_message: message }, { html: true, confirmed: false })
   assert.equal(verdict.kind, 'confirm')
   assert.match(verdict.block, /HTML page/)

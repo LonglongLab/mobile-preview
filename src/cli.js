@@ -7,7 +7,7 @@ import {
   cleanupAll, cleanupLegacy, cleanupStale, previewHealth, sweepCorruptSlots,
 } from './daemon.js'
 import {
-  establishBudgetMs, isAlive, reapOrphanTunnels, stageText,
+  establishBudgetMs, holdForeground, isAlive, killTree, reapOrphanTunnels, stageText,
 } from './tunnel.js'
 import { SESSION_TOKEN_QUERY_PARAM } from './proxy.js'
 import {
@@ -230,18 +230,20 @@ export function formatCapture({
 }
 
 export function formatStart({
-  tunnelUrl, sessionToken, expiresAt, dev, serve = null, port = null,
+  tunnelUrl, sessionToken, expiresAt, dev, serve = null, port = null, foreground = false,
 }) {
   const mins = Math.round((expiresAt - Date.now()) / 60_000)
   const lines = [
     `preview: ${previewUrl({ tunnelUrl, sessionToken })}`,
     `expires in ${mins} min`,
-    // The daemon and its tunnel are windowless (see tunnel.js), so nothing on
-    // the desktop says a preview is running and nothing can be closed to end
-    // one. Say both here, once, rather than leave the user hunting in Task
-    // Manager for something they can no longer see.
-    'running in the background, no window — `mp status` to check on it,'
-    + ' `mp stop` to end it early',
+    foreground
+      ? 'running in the foreground — keep this process alive until expiry, or stop it early with `mp stop` or Ctrl+C'
+      // The daemon and its tunnel are windowless (see tunnel.js), so nothing on
+      // the desktop says a preview is running and nothing can be closed to end
+      // one. Say both here, once, rather than leave the user hunting in Task
+      // Manager for something they can no longer see.
+      : 'running in the background, no window — `mp status` to check on it,'
+        + ' `mp stop` to end it early',
   ]
   if (serve) {
     // Named because the agent that ran this did not choose the port and has no
@@ -512,12 +514,12 @@ function reportSweep(r) {
   }
 }
 
-function reportReady(s, port) {
+function reportReady(s, port, { foreground = false } = {}) {
   if (jsonMode) {
     emitJson(startPayload(s, port))
     return
   }
-  console.log(formatStart(startView(s)))
+  console.log(formatStart({ ...startView(s), foreground }))
 }
 
 // A record that belongs to a daemon which is up but has not got a tunnel yet.
@@ -528,12 +530,12 @@ function isEstablishing(s) {
   return Boolean(s && !s.error && !s.tunnelUrl && s.daemonPid && isAlive(s.daemonPid))
 }
 
-async function settleStart(port, { stopped, onStopped }) {
+async function settleStart(port, { stopped, onStopped, foreground = false }) {
   const { state: s, outcome } = await awaitTunnel(port, { stopped })
 
   if (outcome === 'ready') {
-    reportReady(s, port)
-    return
+    reportReady(s, port, { foreground })
+    return s
   }
   if (outcome === 'error') {
     const detail = { port, reason: s.errorReason, logPath: s.logPath ?? state.tunnelLogPath(port) }
@@ -542,9 +544,10 @@ async function settleStart(port, { stopped, onStopped }) {
   }
   if (outcome === 'stopped') {
     onStopped(s)
-    return
+    return null
   }
   failTimeout(port, s)
+  return null
 }
 
 async function cmdStart(args) {
@@ -552,6 +555,7 @@ async function cmdStart(args) {
   if (parsed.help) return console.log(renderCommandHelp('start'))
 
   const dev = Boolean(parsed.dev)
+  const foreground = Boolean(parsed.foreground)
 
   // Both flags answer "what is on the other end of the tunnel", so only one of
   // them may: --port points at an app the user started, --serve makes mp the
@@ -627,7 +631,8 @@ async function cmdStart(args) {
       note(`a preview for port ${port} is already active; its original --ttl/--grace/--dev `
         + 'stay in effect. `mp stop` first to change them.')
     }
-    reportReady(existing, port)
+    reportReady(existing, port, { foreground })
+    if (foreground) await holdForeground({ pid: existing.daemonPid })
     return
   }
 
@@ -635,14 +640,16 @@ async function cmdStart(args) {
     const daemonPid = existing.daemonPid
     note(`a preview daemon for port ${port} is already starting (pid ${daemonPid}); waiting for it`)
     note('its --ttl/--grace/--dev are the ones it was started with; `mp stop` first to change them')
-    await settleStart(port, {
+    const ready = await settleStart(port, {
       stopped: () => !isAlive(daemonPid),
+      foreground,
       onStopped: (s) => {
         if (s?.error) fail(s.error, { port, reason: s.errorReason, logPath: s.logPath })
         fail(`the preview daemon for port ${port} exited before the tunnel came up. `
           + `See ${state.tunnelLogPath(port)}.`, { port })
       },
     })
+    if (foreground && ready) await holdForeground({ pid: ready.daemonPid || daemonPid })
     return
   }
 
@@ -675,8 +682,8 @@ async function cmdStart(args) {
     JSON.stringify({
       targetPort: port, serve, dev, ttlMinutes: ttl, graceMinutes: grace, galleryDir,
     }),
-  ], { detached: true, stdio: 'ignore', windowsHide: true })
-  child.unref()
+  ], { detached: !foreground, stdio: 'ignore', windowsHide: true })
+  if (!foreground) child.unref()
 
   // unref() does not suppress the exit event, and stdio: 'ignore' means the
   // daemon's own error message goes nowhere — so its exit code is the only
@@ -684,8 +691,9 @@ async function cmdStart(args) {
   let exitCode = null
   child.once('exit', (code) => { exitCode = code ?? -1 })
 
-  await settleStart(port, {
+  const ready = await settleStart(port, {
     stopped: () => exitCode !== null,
+    foreground,
     onStopped: (s) => {
       if (s?.error) {
         const detail = { port, reason: s.errorReason, logPath: s.logPath ?? state.tunnelLogPath(port) }
@@ -696,6 +704,17 @@ async function cmdStart(args) {
       fail(`the preview daemon exited (code ${exitCode}) before the tunnel came up`, { port })
     },
   })
+
+  if (foreground && ready) {
+    await holdForeground({
+      child,
+      onSignal: () => {
+        const cur = state.read(port)
+        if (cur && cur.daemonPid === child.pid) cleanupStale(port)
+        else killTree(child.pid)
+      },
+    })
+  }
 }
 
 async function cmdCapture(args) {

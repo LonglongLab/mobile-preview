@@ -9,7 +9,7 @@ import { interactionHealth, mintInteractionId } from './interaction-daemon.js'
 // The same one-request-per-connection IPC client the secret commands use;
 // nothing about it is secret-specific.
 import { secretCall as ipcCall } from './secret-client.js'
-import { isAlive, killTree, stageText } from './tunnel.js'
+import { holdForeground, isAlive, killTree, stageText } from './tunnel.js'
 import { SESSION_TOKEN_QUERY_PARAM } from './proxy.js'
 import { renderCommandHelp } from './usage.js'
 import { captureInteractionOwner } from './interaction-wake.js'
@@ -290,6 +290,7 @@ export function createInteractionCommands({
     const parsed = parseArgs(args, 'interaction ask')
     if (parsed.help) return console.log(renderCommandHelp('interaction ask'))
     jsonFlag = Boolean(parsed.json)
+    const foreground = Boolean(parsed.foreground)
 
     const { html } = await loadPage(parsed)
 
@@ -304,8 +305,8 @@ export function createInteractionCommands({
         fail(`no open interaction ${id}. \`mp interaction status\` lists the live ones.`, { id })
       }
       if (parsed.purpose !== undefined || parsed.ttl !== undefined || parsed['form-ttl'] !== undefined
-        || parsed.local !== undefined) {
-        note(`--purpose/--ttl/--form-ttl/--local are ignored with --id: ${id} keeps what it was created with.`)
+        || parsed.local !== undefined || parsed.foreground) {
+        note(`--purpose/--ttl/--form-ttl/--local/--foreground are ignored with --id: ${id} keeps what it was created with.`)
       }
       let r
       try {
@@ -336,15 +337,26 @@ export function createInteractionCommands({
         id, purpose, htmlPath: pagePath, ttlMinutes: ttl, formTtlMinutes: formTtl, local: Boolean(parsed.local),
         owner: captureInteractionOwner(),
       }),
-    ], { detached: true, stdio: 'ignore', windowsHide: true })
-    child.unref()
+    ], { detached: !foreground, stdio: 'ignore', windowsHide: true })
+    if (!foreground) child.unref()
 
     let exitCode = null
     child.once('exit', (code) => { exitCode = code ?? -1 })
 
     const result = await awaitLink(id, { stopped: () => exitCode !== null })
     if (result.outcome !== 'ready') rmSync(pagePath, { force: true })
-    return settleLink(id, result, { reopen: false })
+    const settled = settleLink(id, result, { reopen: false })
+    if (foreground && result.outcome === 'ready') {
+      await holdForeground({
+        child,
+        onSignal: () => {
+          const cur = state.readInteraction(id)
+          if (cur && cur.daemonPid === child.pid) cleanupSlot(cur)
+          else killTree(child.pid)
+        },
+      })
+    }
+    return settled
   }
 
   async function wait(args) {

@@ -29,6 +29,7 @@ export const COMMANDS = {
       ttl: { value: '<min>', default: '30', help: 'Minutes before the preview self-terminates (1–1440)' },
       grace: { value: '<min>', default: 'the --ttl value, i.e. reusable until expiry', help: 'Minutes the link stays exchangeable after its first use (0 = one-shot)' },
       dev: { help: 'Expose a dev server rather than a build (larger attack surface)' },
+      foreground: { help: 'Stay in the foreground until the preview stops or expires (use with long-lived daemon commands in hosts that kill child processes on command exit, e.g. Antigravity `IsDaemon: true`)' },
       json: { help: 'Print one machine-readable JSON object on stdout instead of prose' },
     },
   },
@@ -106,7 +107,7 @@ export const COMMANDS = {
     args: '', maxPositionals: 0, flags: {},
   },
   'html build': {
-    summary: 'Make a page ready to hand over: inline the mp figure kit, check it, write <name>.html from <name>.src.html',
+    summary: 'Make a page ready to hand over: inline the optional base stylesheet, check it, write <name>.html from <name>.src.html',
     args: '<file>',
     maxPositionals: 1,
     flags: {
@@ -132,6 +133,7 @@ export const COMMANDS = {
       id: { value: '<id>', help: 'Ask an existing slot to approve more --use / --render targets instead of opening a new one; the values are not re-entered' },
       ttl: { value: '<min>', default: '120', help: 'Minutes the values stay in memory once they arrive (1–1440)' },
       'form-ttl': { value: '<min>', default: '30', help: 'Minutes the form link stays open (1–60)' },
+      foreground: { help: 'Stay in the foreground until the secret slot is forgotten or expires (use with long-lived daemon commands such as Antigravity `IsDaemon: true`)' },
       json: { help: 'Print one machine-readable JSON object on stdout instead of prose' },
     },
   },
@@ -214,6 +216,7 @@ export const COMMANDS = {
       ttl: { value: '<min>', default: '120', help: 'Minutes the answer stays readable after it arrives (1–1440)' },
       'form-ttl': { value: '<min>', default: '30', help: 'Minutes the link stays open (1–60)' },
       local: { help: 'The user is at this machine: serve the page on 127.0.0.1 only, no tunnel' },
+      foreground: { help: 'Stay in the foreground until the interaction is closed or expires (use with long-lived daemon commands such as Antigravity `IsDaemon: true`)' },
       json: { help: 'Print one machine-readable JSON object on stdout instead of prose' },
     },
   },

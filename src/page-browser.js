@@ -12,7 +12,7 @@
 //     flag: a URL in a comment, a script string, CSS `content: "url(…)"`.
 //   - finds the conclusion and the main subject the reader actually meets:
 //     rendered, not folded or hidden, and inside the first screen.
-//   - measures captions, flow labels and open prose on what is rendered.
+//   - measures captions and open prose on what is rendered.
 //
 // Optional by design: playwright and a Chromium may be missing, and then this
 // reports itself as skipped — never as passed.
@@ -123,26 +123,10 @@ function measure([subjectSel, answersSel]) {
     const cap = own(f, 'figcaption')
     return cap ? cap.innerText : null
   })
-  const loose = [...document.querySelectorAll('mp-flow, mp-compare, mp-bars, mp-ratio, mp-cases')]
-    .filter((e) => !e.closest('figure')).map((e) => e.tagName.toLowerCase())
-  const flows = [...document.querySelectorAll('mp-flow')].map((f) => {
-    const nodes = [...f.querySelectorAll('mp-node')]
-    const ids = new Set(nodes.map((n) => n.id).filter(Boolean))
-    const refs = [...f.querySelectorAll('mp-node[from], mp-case[path]')]
-      .flatMap((e) => (e.getAttribute('from') ?? e.getAttribute('path') ?? '').split(/\s+/).filter(Boolean))
-    const labels = nodes.map((n) => {
-      const c = n.cloneNode(true)
-      c.querySelectorAll('.mp-glyph').forEach((g) => g.remove())
-      return c.textContent.replace(/\s+/g, ' ').trim()
-    })
-    return { nodes: nodes.length, labels, unknown: [...new Set(refs.filter((r) => !ids.has(r)))] }
-  })
-  const badRatio = [...document.querySelectorAll('mp-ratio')].some((r) => !r.hasAttribute('n') || !r.hasAttribute('of'))
-  const badBar = [...document.querySelectorAll('mp-bar')].some((b) => !b.hasAttribute('value'))
 
-  // Graph labels have their own rules. Comparisons, native tables and lists
-  // contain ordinary prose, including inside a figure or <mp-cases>.
-  const excluded = 'h1, figcaption, svg, mp-flow, mp-bars, mp-ratio, script, style, template, noscript'
+  // SVG internals carry diagram text, not body prose; tables, lists and
+  // figures contain ordinary prose counted against the section budget.
+  const excluded = 'h1, figcaption, svg, script, style, template, noscript'
   const sections = []
   let current = null
   const ensureSection = () => {
@@ -180,9 +164,6 @@ function measure([subjectSel, answersSel]) {
     if (node.tagName === 'H2') {
       current = { heading: node.innerText, text: '' }
       sections.push(current)
-    } else if (node.tagName === 'MP-SIDE') {
-      const label = node.getAttribute('label')
-      if (label) appendText(node, label)
     }
     for (const child of node.childNodes) walk(child)
   }
@@ -198,10 +179,6 @@ function measure([subjectSel, answersSel]) {
     anySubject: document.querySelectorAll(subjectSel).length,
     subject: subject ? { ok: subject.ok, box: box(subject.el) } : null,
     figures,
-    loose: [...new Set(loose)],
-    flows,
-    badRatio,
-    badBar,
     sections,
     before,
     decisionTop: (() => {
@@ -223,8 +200,8 @@ const clip = (s, n = 24) => {
   return t.length > n ? `${t.slice(0, n)}…` : t
 }
 
-// The rules, from one measurement. `looks`: the page works but does not show
-// its answer.
+// The rules, from one measurement. `looks`: missing/hidden/overflowing core layout
+// that stops the page from showing its answer. `warnings`: non-blocking writing/style guidance.
 function judge(m, vp, expectSubject, looks, warnings) {
   if (m.overflow > 1) {
     looks.push(`${vp}: the page scrolls sideways by ${Math.round(m.overflow)}px`
@@ -236,8 +213,7 @@ function judge(m, vp, expectSubject, looks, warnings) {
   } else if (!m.heading.ok) {
     looks.push(`${vp}: the \`<h1>\` is rendered ${where(m.heading.box, m.vw, m.vh)}, not on the first screen; the conclusion opens the page`)
   } else if (words(m.heading.text) > LIMITS.conclusion) {
-    looks.push(`${vp}: the visible \`<h1>\` is ${words(m.heading.text)} words; the conclusion gets at most ${LIMITS.conclusion}. `
-      + 'Say the answer in one sentence and put supporting detail below it')
+    warnings.push(`${vp}: the visible \`<h1>\` is ${words(m.heading.text)} words; aim for at most ${LIMITS.conclusion} words`)
   }
   if (!m.subject && (m.anySubject || expectSubject)) {
     looks.push(`${vp}: no main subject is visible when the page opens — `
@@ -246,31 +222,14 @@ function judge(m, vp, expectSubject, looks, warnings) {
   } else if (m.subject && !m.subject.ok) {
     looks.push(`${vp}: the first visible subject is ${where(m.subject.box, m.vw, m.vh)}, not on the first screen; move it up under the conclusion`)
   } else if (m.subject && words(m.before) > LIMITS.beforeSubject) {
-    looks.push(`${vp}: ${words(m.before)} words come before the first subject; at most ${LIMITS.beforeSubject}. `
-      + 'The first screen is the conclusion and the main subject')
+    warnings.push(`${vp}: ${words(m.before)} words come before the first subject; aim for at most ${LIMITS.beforeSubject}`)
   }
   m.figures.forEach((cap, i) => {
-    if (cap === null) looks.push(`figure ${i + 1} has no \`<figcaption>\`: give it one sentence that states its claim`)
+    if (cap === null) warnings.push(`figure ${i + 1} has no \`<figcaption>\`: add a one-sentence claim when helpful`)
     else if (words(cap) > LIMITS.caption) {
-      looks.push(`figure ${i + 1}'s caption is ${words(cap)} words; at most ${LIMITS.caption}. `
-        + 'If the claim needs three sentences, the figure is wrong: redraw it rather than lengthen the caption')
+      warnings.push(`figure ${i + 1}'s caption is ${words(cap)} words; aim for at most ${LIMITS.caption}`)
     }
   })
-  for (const tag of m.loose) {
-    looks.push(`a \`<${tag}>\` is not inside a \`<figure>\`: wrap it in one, with a \`<figcaption>\` that states its claim`)
-  }
-  m.flows.forEach((f, i) => {
-    if (!f.nodes) looks.push(`flow ${i + 1} has no \`<mp-node>\``)
-    if (f.unknown.length) looks.push(`flow ${i + 1} refers to node ids that do not exist: ${f.unknown.slice(0, 5).join(', ')}`)
-    if (f.nodes > LIMITS.nodes) warnings.push(`flow ${i + 1} has ${f.nodes} nodes; aim for at most ${LIMITS.nodes} and split or layer the rest`)
-    const long = f.labels.filter((l) => words(l) > LIMITS.label).map((l) => clip(l))
-    if (long.length) {
-      warnings.push(`flow ${i + 1}: node labels over ${LIMITS.label} words (${long.slice(0, 3).join('; ')}). `
-        + 'A node is a label; the reason goes on the edge `verb` or into the case `note`')
-    }
-  })
-  if (m.badRatio) looks.push('every `<mp-ratio>` needs both `n` and `of`: a share without its denominator cannot be read')
-  if (m.badBar) looks.push('every `<mp-bar>` needs a `value`')
   const budgets = m.sections.map((s, i) => {
     const n = words(s.text)
     return { section: i + 1, heading: s.heading, used: n, remaining: LIMITS.section - n }
@@ -278,8 +237,7 @@ function judge(m, vp, expectSubject, looks, warnings) {
   budgets.forEach(({ used: n, heading }, i) => {
     if (n <= LIMITS.section) return
     const name = heading ? `section "${clip(heading)}"` : i === 0 ? 'the opening section' : `section ${i + 1}`
-    looks.push(`${name} has ${n} words of unfolded prose; at most ${LIMITS.section}. `
-      + 'Shorten the visible text or fold supporting detail into `<mp-evidence>`')
+    warnings.push(`${name} has ${n} words of unfolded prose; aim for at most ${LIMITS.section} or fold extra detail into \`<details>\``)
   })
   if (m.decision && m.decisionTop !== null && m.decisionTop > m.vh * 2) {
     warnings.push(`${vp}: the first answer control is ${Math.round(m.decisionTop / m.vh * 10) / 10} screens down; `
@@ -315,7 +273,6 @@ export async function checkInBrowser(html, {
   const diskUrl = pathToFileURL(join(tmpdir(), `mp-check-${randomUUID()}`, 'output', basename(filename))).href
   const virtualFolder = new URL('../', diskUrl).href
   const namedUrl = WEB_URL + encodeURIComponent(basename(filename))
-  const pages = bridge ? [WEB_URL] : [WEB_URL, namedUrl, diskUrl]
 
   function recordRequest(url, pageUrl) {
     // Chromium can report a CSP-blocked img.currentSrc as the original
@@ -411,9 +368,14 @@ export async function checkInBrowser(html, {
   }
 
   try {
-    for (const url of pages) {
-      for (const vp of VIEWPORTS) await load(url, vp.device, vp.name)
-      await load(url, { ...PHONE, javaScriptEnabled: false })
+    if (bridge) {
+      for (const vp of VIEWPORTS) await load(WEB_URL, vp.device, vp.name)
+      await load(WEB_URL, { ...PHONE, javaScriptEnabled: false })
+    } else {
+      for (const vp of VIEWPORTS) await load(diskUrl, vp.device, vp.name)
+      await load(WEB_URL, PHONE)
+      await load(WEB_URL, { ...PHONE, javaScriptEnabled: false })
+      await load(namedUrl, PHONE)
     }
   } finally {
     await browser.close().catch(() => {})

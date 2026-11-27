@@ -146,7 +146,8 @@ test('ask serves the kit once, keeps its contract rules, honours warn mode and s
     try {
       assert.equal(r.status, 0, r.stderr)
       const body = await served(r.out.localUrl)
-      assert.equal((body.match(/<script data-mp-kit>/g) || []).length, 1)
+      assert.equal((body.match(/<style data-mp-kit>/g) || []).length, 1)
+      assert.equal((body.match(/<script data-mp-kit>/g) || []).length, 0)
     } finally { await close(r.out?.id) }
   }
   const warned = await ask(ws.file('rules', 'wide-warn.html', page(`${H1}${FIG}${FORM}<div style="width:940px;height:8px"></div>`)),
@@ -181,38 +182,32 @@ async function buildReference(name, out) {
     const sections = report.sectionBudgets[viewport]
     assert.ok(sections.length > 0)
     for (const row of sections) {
-      assert.equal(row.used + row.remaining, 120)
+      assert.equal(row.used + row.remaining, 200)
       assert.ok(row.remaining >= 0)
     }
   }
 }
 
 
-test('SelfAtlas: labels and ratios read without scripts; with scripts the dots replace them, nothing twice', async (t) => {
+test('SelfAtlas: labels, comparison and dot ratios render identically with scripts off or on, nothing twice', async (t) => {
   if (missing) return t.skip(missing)
   const out = join(ws.root, 'selfatlas.html')
   await buildReference('selfatlas-statement', out)
   const groups = [['首轮直接保存', '4/9'], ['同批回放', '12/12'], ['独立新题', '4/4']]
   const browser = await launch()
   try {
-    // Without scripts the text is CSS generated content (attr()), which is
-    // what the reader sees; innerText does not include it.
-    const off = (await open(browser, out, { javaScriptEnabled: false })).tab
-    const shown = await off.evaluate(() => [...document.querySelectorAll('mp-ratio, mp-side')]
-      .map((e) => getComputedStyle(e, '::before').content))
-    for (const [label, ratio] of groups) assert.ok(shown.includes(`"${label} ${ratio}"`), `without JS: ${label} ${ratio} in ${shown}`)
-    assert.ok(shown.includes('"预期"') && shown.includes('"首轮实际"'))
-
-    const { tab, errors } = await open(browser, out)
-    assert.deepEqual(errors, [])
-    const text = await tab.evaluate(() => document.body.innerText)
-    for (const [label, ratio] of groups) {
-      assert.equal(text.split(label).length - 1, 1, `${label} once`)
-      assert.equal((text.match(new RegExp(`(?<![\\d/])${ratio}(?![\\d/])`, 'g')) || []).length, 1, `${ratio} once`)
+    for (const javaScriptEnabled of [false, true]) {
+      const { tab, errors } = await open(browser, out, { javaScriptEnabled })
+      assert.deepEqual(errors, [])
+      const text = await tab.evaluate(() => document.body.innerText)
+      assert.ok(text.includes('预期') && text.includes('首轮实际'))
+      for (const [label, ratio] of groups) {
+        assert.equal(text.split(label).length - 1, 1, `${label} once (js=${javaScriptEnabled})`)
+        assert.equal((text.match(new RegExp(`(?<![\\d/])${ratio}(?![\\d/])`, 'g')) || []).length, 1, `${ratio} once (js=${javaScriptEnabled})`)
+      }
+      assert.equal(await tab.locator('.ratio .dot').count(), 9 + 12 + 4)
+      assert.equal(await tab.locator('.ratio .dot.hit').count(), 4 + 12 + 4)
     }
-    assert.equal(await tab.locator('mp-ratio .mp-dot').count(), 9 + 12 + 4)
-    assert.deepEqual(await tab.evaluate(() => [...document.querySelectorAll('mp-ratio')].map((e) => getComputedStyle(e, '::before').content)),
-      ['none', 'none', 'none'], 'once drawn, the generated text is gone')
   } finally { await browser.close() }
 })
 
@@ -229,9 +224,9 @@ test('secret approval: built, asked, a case lights its path, and the answer come
       const { tab } = await open(browser, a.out.localUrl, { width: w, height: h })
       assert.ok(await width(tab) <= w)
       await tab.getByRole('button', { name: '未知文件' }).click()
-      assert.deepEqual(await tab.$$eval('mp-node.mp-on', (els) => els.map((e) => e.id)), ['req', 'ai', 'you'])
-      assert.equal(await tab.locator('svg.mp-edges path.mp-on').count(), 2)
-      assert.match(await tab.locator('.mp-flow-note').innerText(), /用途说不清/)
+      assert.deepEqual(await tab.$$eval('svg [data-node].on', (els) => els.map((e) => e.getAttribute('data-node'))), ['req', 'ai', 'you'])
+      assert.equal(await tab.locator('svg .edge.on').count(), 2)
+      assert.match(await tab.locator('.flow-note').innerText(), /用途说不清/)
       if (w === 390) {
         await tab.getByLabel('仅这一次').check()
         await tab.getByRole('button', { name: '提交', exact: true }).click()
@@ -248,10 +243,10 @@ test('secret approval: built, asked, a case lights its path, and the answer come
     const snapshot = () => JSON.parse(readFileSync(stateFile, 'utf8'))
     const prior = snapshot()
     const reask = (file) => ws.mp(['interaction', 'ask', '--id', a.out.id, '--html', file, '--json'])
-    const wall = ws.file('reopen', 'wall.src.html', page(H1 + '<ul><li>' + '字'.repeat(121) + '</li></ul>' + FORM))
-    const rejected = await reask(wall)
+    const overflow = ws.file('reopen', 'overflow.src.html', page(H1 + FIG + '<div style="width:940px;height:8px"></div>' + FORM))
+    const rejected = await reask(overflow)
     assert.notEqual(rejected.status, 0)
-    assert.match(rejected.stdout + rejected.stderr, /unfolded prose/)
+    assert.match(rejected.stdout + rejected.stderr, /scrolls sideways/)
     assert.equal(snapshot().revision, prior.revision)
     assert.equal(snapshot().contentDigest, prior.contentDigest)
     assert.deepEqual(snapshot().response, prior.response)
@@ -372,7 +367,7 @@ test('a kit declaration in a script string or a comment is left alone; the real 
   assert.equal(/<script id="app">([\s\S]*?)<\/script>/.exec(out)[1], app, 'the author\'s script, byte for byte')
   assert.ok(out.includes('<!-- 示例：<link data-mp-kit href="mp-kit.css"> -->'))
   assert.equal((out.match(/<style data-mp-kit>/g) || []).length, 1)
-  assert.equal((out.match(/<script data-mp-kit>/g) || []).length, 1)
+  assert.equal((out.match(/<script data-mp-kit>/g) || []).length, 0)
   const again = await ws.mp(['html', 'build', join(d, 'k.html'), '--out', join(d, 'k2.html'), '--no-browser'])
   assert.equal(again.status, 0, again.stderr)
   assert.equal(readFileSync(join(d, 'k2.html'), 'utf8'), out, 'building the built page changes nothing')
@@ -417,11 +412,11 @@ test('ask checks the live CSP before handing out a decision link', async (t) => 
   } finally { await close(r.out?.id) }
 })
 
-test('template declarations stay byte-for-byte and the delivered kit paints the active chart', async (t) => {
+test('template declarations stay byte-for-byte and the delivered stylesheet paints the active chart', async (t) => {
   if (missing) return t.skip(missing)
   const link = '<link rel="stylesheet" href="mp-kit.css" data-mp-kit>'
   const template = '<template id="export-head"><template>' + link + '</template>' + link + '</template>'
-  const chart = '<figure><figcaption>Saved</figcaption><mp-ratio n="4" of="9" label="Saved"></mp-ratio></figure>'
+  const chart = '<figure><figcaption>Saved</figcaption><div style="height:8px;background:var(--mp-soft);border-radius:999px"><div class="bar-fill" style="width:44%;height:100%;background:var(--mp-accent);border-radius:999px"></div></div></figure>'
   const src = ws.file('template-chart', 'report.src.html', page(H1 + chart, { kit: false, head: template + link }))
   const r = await ws.mp(['html', 'build', src, '--json'])
   assert.equal(r.status, 0, r.stderr)
@@ -432,8 +427,8 @@ test('template declarations stay byte-for-byte and the delivered kit paints the 
     const o = await openWith(browser, srv.url, PHONE)
     try {
       assert.equal(await o.tab.locator('style[data-mp-kit]').count(), 1)
-      assert.equal(await o.tab.locator('mp-ratio .mp-dot').count(), 9)
-      assert.ok((await o.tab.locator('mp-ratio .mp-dot').first().boundingBox()).width > 0)
+      assert.equal(await o.tab.locator('script[data-mp-kit]').count(), 0)
+      assert.ok((await o.tab.locator('.bar-fill').boundingBox()).width > 0)
     } finally { await o.close() }
   } finally { await browser.close(); srv.close() }
 })

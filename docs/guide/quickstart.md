@@ -52,7 +52,7 @@ flowchart LR
 `mp`。
 
 想跟着源码走（改代码或跟进 main），把第 1 步换成
-`git clone https://github.com/2440893398/mobile-preview.git`、`cd mobile-preview`、
+`git clone https://github.com/LonglongLab/mobile-preview.git`、`cd mobile-preview`、
 `npm install`、`npm link`，其余步骤不变。
 
 ## 跑通第一次预览的步骤

@@ -53,7 +53,7 @@ The new terminal matters: a shell fixes its executable search path at startup, s
 window cannot see the `mp` you just installed.
 
 To follow the source instead (to change it, or track main), replace step 1 with
-`git clone https://github.com/2440893398/mobile-preview.git`, `cd mobile-preview`,
+`git clone https://github.com/LonglongLab/mobile-preview.git`, `cd mobile-preview`,
 `npm install`, `npm link`; the rest is the same.
 
 ## Running your first preview

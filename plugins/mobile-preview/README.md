@@ -1,7 +1,7 @@
 # Mobile Preview for Antigravity, Claude Code and Codex
 
-[操作手册（中文）](https://2440893398.github.io/mobile-preview/) ·
-[Operating manual (English)](https://2440893398.github.io/mobile-preview/en/)
+[操作手册（中文）](https://longlonglab.github.io/mobile-preview/) ·
+[Operating manual (English)](https://longlonglab.github.io/mobile-preview/en/)
 
 This plugin helps Antigravity, Claude Code and Codex share previews, screenshots
 and decision pages from any project. Install the CLI with `npm i -g mobile-preview-cli`
@@ -15,7 +15,7 @@ node "$(npm root -g)/mobile-preview-cli/scripts/install-antigravity-plugin.mjs"
 ```
 
 Run `agy plugin list` to verify the version, then start a new session.
-For Claude Code and Codex installation, see the [repository README](https://github.com/2440893398/mobile-preview#use-it-as-a-plugin).
+For Claude Code and Codex installation, see the [repository README](https://github.com/LonglongLab/mobile-preview#use-it-as-a-plugin).
 
 ### Preview a local dev server
 

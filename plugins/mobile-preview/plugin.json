@@ -6,10 +6,10 @@
   "author": {
     "name": "mobile-preview contributors"
   },
-  "homepage": "https://2440893398.github.io/mobile-preview/en/",
+  "homepage": "https://longlonglab.github.io/mobile-preview/en/",
   "repository": {
     "type": "git",
-    "url": "https://github.com/2440893398/mobile-preview.git"
+    "url": "https://github.com/LonglongLab/mobile-preview.git"
   },
   "suggestedPrompts": [
     "把这个本地页面发到手机上预览一下",

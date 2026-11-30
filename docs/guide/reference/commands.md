@@ -136,7 +136,7 @@ AI 仍把长篇写在聊天里时，`Stop` hook 会退回让它改成页面。�
 ## 装成插件
 
 让 AI 自己想到用这些命令，而不用你每次手敲，安装步骤与三个 hook 的说明在
-[插件说明](https://github.com/2440893398/mobile-preview/blob/main/plugins/mobile-preview/README.md)。
+[插件说明](https://github.com/LonglongLab/mobile-preview/blob/main/plugins/mobile-preview/README.md)。
 装好之后，远程会话里提到「手机上看看」「截图」「把链接发我」这类说法就会自动触发。
 
 > 这里用的是仓库绝对地址而不是相对路径：本页会被镜像到 `docs/guide/` 下，

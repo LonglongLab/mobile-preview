@@ -15,13 +15,13 @@
     "localhost",
     "ai-agent"
   ],
-  "homepage": "https://2440893398.github.io/mobile-preview/en/",
+  "homepage": "https://longlonglab.github.io/mobile-preview/en/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/2440893398/mobile-preview.git"
+    "url": "git+https://github.com/LonglongLab/mobile-preview.git"
   },
   "bugs": {
-    "url": "https://github.com/2440893398/mobile-preview/issues"
+    "url": "https://github.com/LonglongLab/mobile-preview/issues"
   },
   "type": "module",
   "bin": { "mp": "./src/bin.js" },

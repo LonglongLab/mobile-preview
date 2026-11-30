@@ -140,7 +140,7 @@ saved encrypted on this computer, then used at the level you picked (auto / one 
 ## Installing the plugin
 
 To make the AI reach for these commands on its own, install steps and the three hooks are in
-the [plugin readme](https://github.com/2440893398/mobile-preview/blob/main/plugins/mobile-preview/README.md).
+the [plugin readme](https://github.com/LonglongLab/mobile-preview/blob/main/plugins/mobile-preview/README.md).
 Once installed, phrases like "show me on my phone", "screenshot it" or "send me the link" in a
 remote session trigger it.
 

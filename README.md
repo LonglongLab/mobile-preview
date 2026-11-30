@@ -68,7 +68,7 @@ with Antigravity’s `IsDaemon: true` so the link stays live after the initial c
 ### Claude Code
 
 ```bash
-claude plugin marketplace add https://github.com/2440893398/mobile-preview
+claude plugin marketplace add https://github.com/LonglongLab/mobile-preview
 claude plugin install mobile-preview@mobile-preview
 ```
 
@@ -79,15 +79,15 @@ Inside an interactive session the same two steps are `/plugin marketplace add ..
 
 Install `mobile-preview` from the repository’s Codex marketplace. Review and trust
 the plugin hooks in a local `codex` session before using them through Happy.
-[Codex marketplace entry](https://github.com/2440893398/mobile-preview/blob/main/.agents/plugins/marketplace.json)
+[Codex marketplace entry](https://github.com/LonglongLab/mobile-preview/blob/main/.agents/plugins/marketplace.json)
 
 ## Manual
 
 Everything about using mp lives in the manual — installation, the first preview, screenshots,
 secrets, decision pages, every flag, and troubleshooting:
 
-- **[Operating manual (English)](https://2440893398.github.io/mobile-preview/en/)**
-- **[操作手册（中文）](https://2440893398.github.io/mobile-preview/)**
+- **[Operating manual (English)](https://longlonglab.github.io/mobile-preview/en/)**
+- **[操作手册（中文）](https://longlonglab.github.io/mobile-preview/)**
 
 Same pages in the repository, if you prefer reading them here:
 [English](docs/guide/en/index.md) · [中文](docs/guide/index.md)

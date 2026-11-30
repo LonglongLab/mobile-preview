@@ -3,7 +3,7 @@
   "description": "The mobile-preview plugin: hand a locally running app, a screenshot, a credential form or a decision page to the phone the user is actually holding.",
   "owner": {
     "name": "mobile-preview contributors",
-    "url": "https://github.com/2440893398/mobile-preview"
+    "url": "https://github.com/LonglongLab/mobile-preview"
   },
   "plugins": [
     {
@@ -14,7 +14,7 @@
       "author": {
         "name": "mobile-preview contributors"
       },
-      "homepage": "https://github.com/2440893398/mobile-preview",
+      "homepage": "https://github.com/LonglongLab/mobile-preview",
       "license": "MIT",
       "keywords": [
         "mobile",

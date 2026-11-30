@@ -3,7 +3,7 @@
 **Your coding agent runs on your laptop. You are holding a phone.** `mp` is the wire
 between the two.
 
-When Claude Code or Codex is driven from a phone — through
+When Claude Code, Codex or Antigravity is driven from a phone — through
 [Happy](https://github.com/slopus/happy), over SSH, from anywhere that is not this desk —
 it keeps answering with `http://localhost:5173`. On a phone that address *is* the phone,
 so the link is a dead end. Screenshots, passwords and "which of these three do you want"
@@ -14,19 +14,18 @@ without mp   agent ──▶ "open http://localhost:5173"   ──▶ phone: dea
 with mp      agent ──▶ mp start --port 5173           ──▶ phone: https://<name>.trycloudflare.com/?__mp_token=...
 ```
 
-Four things it hands the agent, every one of them token-gated and short-lived:
-
-| command | what arrives on the phone |
+| command | result |
 |---|---|
 | `mp start --port 5173` | a temporary https link to the local app — `--dev` for a Vite/Webpack server |
 | `mp start --serve ./page.html` | the same link for a page mp serves itself — no server of your own to start, or to forget |
 | `mp capture --port 5173` | a phone-sized screenshot **the agent itself** reads, with failed requests and console errors |
 | `mp secret ask` | a form for a password or API key, so it never lands in the chat transcript |
 | `mp interaction ask` | a real page for a decision, instead of a wall of options in a chat bubble (`--local` at the desk: no tunnel) |
+| `mp html build report.src.html` | a self-contained report the agent can check locally and share with `mp start --serve` |
 | `mp html on` | from then on, long structured replies arrive as an HTML page rather than chat text |
 
-It also ships a Claude Code / Codex plugin, so the agent reaches for all of this on its
-own — the person on the phone types "看看效果" or "send me the link", not the name of a tool.
+The plugin lets Claude Code, Codex and Antigravity respond to requests like
+"看看效果" or "send me the link" with a preview you can open on your phone.
 
 ## Install
 
@@ -48,9 +47,25 @@ The npm package is **`mobile-preview-cli`**; the command it installs is `mp`.
 
 ## Use it as a plugin
 
-The CLI is the tool; the plugin is what makes the agent reach for it without being asked — a
-skill whose description carries the words people actually type, and hooks that notice a phone
-session. Install the CLI first, then:
+Install the CLI first, then set up the plugin for your agent.
+
+### Antigravity (IDE and `agy` CLI)
+
+The npm package includes the Antigravity plugin and its installer. After installing
+or updating `mobile-preview-cli`, run this in PowerShell, Bash or zsh.
+
+```sh
+node "$(npm root -g)/mobile-preview-cli/scripts/install-antigravity-plugin.mjs"
+```
+
+The installer copies the skill and hooks to `~/.gemini/config/plugins/mobile-preview`.
+Run `agy plugin list` to check the installed version, then open a new Antigravity session.
+When you ask for a report at your desk, the agent can deliver it as an Antigravity
+artifact. Through Happy, it can share a phone-accessible preview link. For previews,
+decision pages and credential forms, the hooks guide the agent to use `--foreground`
+with Antigravity’s `IsDaemon: true` so the link stays live after the initial command.
+
+### Claude Code
 
 ```bash
 claude plugin marketplace add https://github.com/2440893398/mobile-preview
@@ -58,9 +73,13 @@ claude plugin install mobile-preview@mobile-preview
 ```
 
 Inside an interactive session the same two steps are `/plugin marketplace add ...` and
-`/plugin install ...`. Codex reads the same directory — `plugins/mobile-preview` carries a
-`.claude-plugin/` and a `.codex-plugin/` manifest — and needs its hooks trusted once, in a
-local `codex` session, before they run.
+`/plugin install ...`.
+
+### Codex
+
+Install `mobile-preview` from the repository’s Codex marketplace. Review and trust
+the plugin hooks in a local `codex` session before using them through Happy.
+[Codex marketplace entry](https://github.com/2440893398/mobile-preview/blob/main/.agents/plugins/marketplace.json)
 
 ## Manual
 
@@ -122,21 +141,16 @@ not "use the mobile-preview plugin" — and gets back a `http://localhost:5173`
 that on their device points at the phone itself.
 
 Two things answer that, and the cheaper one is the skill's own `description`.
-Both hosts put only a skill's name and description into the listing the model
-picks from, so that text is where triggering is won or lost: it names the
-concrete words a user says — "on my phone", "看看效果", "screenshot", "预览",
-"localhost 打不开" — instead of describing the tool. That works in every session,
-local or remote, with nothing installed.
+The shared skill description includes the words people use to ask for a preview,
+including "on my phone", "看看效果", "screenshot", "预览" and "localhost 打不开".
 
 The second is a `SessionStart` hook (`plugins/mobile-preview/hooks/`). When the
 session was started through Happy it tells the model,
 once, at the top of the conversation: this person is not at this machine, a
 local address is not a deliverable, expose it with `mp start` and return the
-preview link instead. In a local session the hook prints nothing. One file
-serves both hosts — Claude
-Code and Codex each discover `<plugin>/hooks/hooks.json`, substitute
-`${CLAUDE_PLUGIN_ROOT}`, and read back the same
-`hookSpecificOutput.additionalContext`.
+preview link instead. Claude Code and Codex load `<plugin>/hooks/hooks.json`.
+Antigravity loads `<plugin>/hooks.json` and calls `hooks/antigravity.mjs` on
+`SessionStart`, `PreInvocation`, `PreToolUse` and `Stop`.
 
 Detection reads the environment rather than the phrasing: `CLAUDE_CODE_EXECPATH`
 pointing inside Happy's npm package, any `HAPPY_*` variable, or
@@ -202,8 +216,9 @@ afternoon. Those tokens are already spent, which is why it is third; it gives
 up after twice in a session rather than arguing with a model that has a reason
 to write that way. Never ask about devices at session start or before ordinary
 preference questions. Only when HTML delivery is needed and the mode is still
-unknown, ask one short device question. An exact `远端` or `本机` reply is saved by a
-`UserPromptSubmit` hook; `mp remote on/off` also saves the choice. A confirmed
+unknown, ask one short device question. Replying `远端` or `本机` to that question
+saves the device choice across sessions. Claude Code and Codex handle the reply
+on `UserPromptSubmit`, and Antigravity handles it on `PreInvocation`. A confirmed
 remote session gets an `mp interaction` page; a confirmed local one gets the
 same page with `--local` — served on 127.0.0.1, no tunnel — with a higher bar
 for the question tool, whose own picker reads fine at the desk.
@@ -213,11 +228,10 @@ machine: long replies with tables or several sections are written as an HTML
 page instead of chat text. SessionStart states it up front and Stop sends back
 a reply that ignored it.
 
-For preview links the rule is simpler: a localhost page is never the only link
-handed to the user unless the session is known to be local. Stop requests an
-`mp start` link otherwise, while allowing an additional local link. Preview checks do not consume the
-two-attempt budget for long decisions. Happy detection and the manual choice
-share `%LOCALAPPDATA%\mobile-preview\sessions\<id>.json`.
+For a confirmed remote session, the Stop hook requests an `mp start` link if the
+agent offers only localhost. At the desk, the agent can share a local link or use
+the host’s viewer. Use `mp remote on` for phone delivery or `mp remote off` for
+local delivery. Add `--session <id>` to override the choice for one session.
 
 Plugin caches key on the version, so a `hooks/` or skill change only reaches the
 host after the version in the four manifests is bumped.

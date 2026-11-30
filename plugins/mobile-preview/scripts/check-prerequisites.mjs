@@ -58,14 +58,10 @@ function globalNpmRoot() {
   }
 }
 
-// Three ways in, cheapest first.
-//
-// The bare `import('mobile-preview/doctor')` on its own is not enough and was
-// the bug here: Node does not search the *global* node_modules for bare
-// specifiers, so a perfectly good `npm link` still failed to resolve and every
-// run silently fell through to the degraded path — which then reported an
-// installed cloudflared as missing. Ask npm where global packages live and
-// import by absolute path instead.
+// Detached plugins can sit outside any project. Try the published name and
+// the older npm link name locally, then under npm's global package directory.
+const CLI_PACKAGES = ['mobile-preview-cli', 'mobile-preview']
+
 async function loadDoctor() {
   const inCheckout = new URL('../../../src/doctor.js', import.meta.url)
   if (existsSync(inCheckout)) {
@@ -76,19 +72,22 @@ async function loadDoctor() {
     }
   }
 
-  try {
-    return await import('mobile-preview/doctor')
-  } catch {
-    // fall through
+  for (const name of CLI_PACKAGES) {
+    try {
+      return await import(`${name}/doctor`)
+    } catch {
+      // Try the next location.
+    }
   }
 
   const root = globalNpmRoot()
-  const linked = root ? join(root, 'mobile-preview', 'src', 'doctor.js') : null
-  if (linked && existsSync(linked)) {
+  if (!root) return null
+  for (const name of CLI_PACKAGES) {
+    const file = join(root, name, 'src', 'doctor.js')
     try {
-      return await import(pathToFileURL(linked).href)
+      return await import(pathToFileURL(file).href)
     } catch {
-      // fall through
+      // Try the next location.
     }
   }
 

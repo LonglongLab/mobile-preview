@@ -1,10 +1,11 @@
 {
   "name": "mobile-preview-cli",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "Temporary authenticated preview of a local dev app, for phone-based AI workflows",
   "keywords": [
     "claude-code",
     "codex",
+    "antigravity",
     "happy",
     "mobile",
     "preview",
@@ -30,6 +31,7 @@
   "files": [
     "src",
     "skill",
+    "scripts/install-antigravity-plugin.mjs",
     "plugins/mobile-preview",
     "!plugins/mobile-preview/evals",
     "LICENSE",

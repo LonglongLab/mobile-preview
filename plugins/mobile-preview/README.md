@@ -1,14 +1,23 @@
-# Mobile Preview Codex Plugin
+# Mobile Preview for Antigravity, Claude Code and Codex
 
-Step-by-step manual: [操作手册（中文）](../../docs/guide/index.md) ·
-[Operating manual (English)](../../docs/guide/en/index.md)
+[操作手册（中文）](https://2440893398.github.io/mobile-preview/) ·
+[Operating manual (English)](https://2440893398.github.io/mobile-preview/en/)
 
-This plugin teaches Codex when and how to use the `mp` CLI across projects.
-It does not replace the CLI or install Cloudflare, Playwright, or ffmpeg for
-you. Install the CLI once with `npm i -g mobile-preview-cli`, and the plugin
-can use `mp` from any project.
+This plugin helps Antigravity, Claude Code and Codex share previews, screenshots
+and decision pages from any project. Install the CLI with `npm i -g mobile-preview-cli`
+and use `mp doctor` to check its prerequisites.
 
-Typical use:
+For Antigravity IDE and CLI, run the bundled installer after each npm install or
+update. In PowerShell, Bash or zsh, run
+
+```sh
+node "$(npm root -g)/mobile-preview-cli/scripts/install-antigravity-plugin.mjs"
+```
+
+Run `agy plugin list` to verify the version, then start a new session.
+For Claude Code and Codex installation, see the [repository README](https://github.com/2440893398/mobile-preview#use-it-as-a-plugin).
+
+### Preview a local dev server
 
 ```powershell
 mp.cmd start --port 8080 --dev
@@ -61,6 +70,14 @@ half a second after load.
 
 ## Remote sessions
 
+Antigravity loads the top-level `hooks.json`. Its adapter uses `PreInvocation`
+to handle device confirmations and `Stop` to check the link the agent hands back.
+It supports local HTML artifacts in the IDE and remote previews through Happy.
+For `mp start`, `mp interaction ask` and `mp secret ask`, the agent uses
+`--foreground` with Antigravity’s `IsDaemon: true` to keep the command running.
+
+### Claude Code and Codex
+
 Hook runs are not context injections: successful checks print nothing. Session
 hints total at most 2,000 characters (remote + HTML mode), and ordinary resumes
 do not repeat unchanged hints. Compaction, clear and fork restore them; changed
@@ -100,12 +117,10 @@ steer a must-answer question into prose instead of a tool call. If the device
 is unknown, ordinary preference questions pass through. Never ask about devices
 at session start; ask only when HTML delivery is needed and the mode is still
 unknown. The exact answer `远端` or
-`本机` is saved by a `UserPromptSubmit` hook; `mp remote on/off` can save it
-explicitly. Later decision hooks read that session choice: remote gets an
-`mp interaction` page, local the same page with `--local`.
-If the user switches devices, `mp remote on/off` updates the same session.
-The manual choice refreshes with user messages and expires after 30 days of
-inactivity.
+`本机` is saved by a `UserPromptSubmit` hook. Later decision hooks use that
+choice across sessions. Remote decisions use an `mp interaction` page, and
+local decisions use the same page with `--local`. When switching devices, use
+`mp remote on` or `mp remote off`. Add `--session <id>` for a single session.
 
 The Claude desktop app's own remote — the phone app driving a session on this
 machine — is decided per message instead, since the same session moves between

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -176,6 +176,30 @@ test('插件自带的预检脚本用的是 CLI 那份 doctor，不是它自己�
     '只有共享的 doctor 会检查浏览器；降级实现根本没有这一项')
   assert.doesNotMatch(res.stdout, /could not be imported/,
     '能解析到 CLI 时就不该报「导入不了」')
+})
+
+test('独立安装的插件能从 npm 全局目录按发布包名找到 CLI 预检', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'mp-installed-doctor-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const scripts = join(dir, 'standalone', 'plugin', 'scripts')
+  mkdirSync(scripts, { recursive: true })
+  const check = 'check-prerequisites.mjs'
+  copyFileSync(join(ROOT, 'plugins', 'mobile-preview', 'scripts', check), join(scripts, check))
+
+  const prefix = join(dir, 'npm')
+  const globalRoot = process.platform === 'win32' ? prefix : join(prefix, 'lib')
+  const cli = join(globalRoot, 'node_modules', 'mobile-preview-cli')
+  mkdirSync(cli, { recursive: true })
+  copyFileSync(join(ROOT, 'package.json'), join(cli, 'package.json'))
+  cpSync(join(ROOT, 'src'), join(cli, 'src'), { recursive: true })
+  const res = spawnSync(process.execPath, [join(scripts, check)], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, npm_config_prefix: prefix },
+  })
+
+  assert.match(res.stdout, /Playwright Chromium/, res.stderr || res.stdout)
+  assert.doesNotMatch(res.stdout, /could not be imported/)
 })
 
 test('Claude Code 与 Codex 的 manifest 描述同一个插件', () => {

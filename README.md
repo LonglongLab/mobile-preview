@@ -27,6 +27,11 @@ with mp      agent ──▶ mp start --port 5173           ──▶ phone: htt
 The plugin lets Claude Code, Codex and Antigravity respond to requests like
 "看看效果" or "send me the link" with a preview you can open on your phone.
 
+<p>
+  <img src="docs/guide/assets/screenshots/phone-preview-demo.png" alt="Real phone-sized capture of a locally running app served through mobile-preview" width="300">
+</p>
+<p><em>Real screenshot captured with <code>mp capture</code> from a local app served on <code>127.0.0.1</code> and exposed to a phone via <code>mp start</code>.</em></p>
+
 ## Install
 
 **Windows PowerShell: type `mp.cmd`, not `mp`** — there `mp` is the built-in alias for
@@ -35,13 +40,14 @@ macOS and Linux use plain `mp`.
 
 ```bash
 npm i -g mobile-preview-cli
-npx playwright install chromium
+npx playwright install chromium              # optional if Chrome or Edge is already installed
 winget install --id Cloudflare.cloudflared   # macOS: brew install cloudflared
 mp doctor
 ```
 
-`mp doctor` checks all four prerequisites separately and prints the command that fixes
-whatever is missing. From a clone instead: `npm install && npm link`.
+`mp doctor` checks all four prerequisites separately (reusing system Chrome/Edge when present so you
+do not need the 150 MB Playwright download) and prints the command that fixes whatever is missing.
+From a clone instead: `npm install && npm link`.
 
 The npm package is **`mobile-preview-cli`**; the command it installs is `mp`.
 
@@ -80,6 +86,16 @@ Inside an interactive session the same two steps are `/plugin marketplace add ..
 Install `mobile-preview` from the repository’s Codex marketplace. Review and trust
 the plugin hooks in a local `codex` session before using them through Happy.
 [Codex marketplace entry](https://github.com/LonglongLab/mobile-preview/blob/main/.agents/plugins/marketplace.json)
+
+### Other agent hosts (skills.sh)
+
+```bash
+npx skills add LonglongLab/mobile-preview
+```
+
+Installs the `SKILL.md` instructions for any Agent Skills-compatible host. To also enable the
+automatic remote-session, credential-guard and decision-page hooks, use the dedicated Antigravity,
+Claude Code or Codex plugin install above.
 
 ## Manual
 

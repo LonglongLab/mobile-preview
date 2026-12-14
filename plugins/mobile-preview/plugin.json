@@ -1,7 +1,8 @@
 {
   "name": "mobile-preview",
   "displayName": "Mobile Preview",
-  "version": "0.7.0",
+  "version": "0.7.1",
+  "logo": "assets/logo.svg",
   "description": "Build and validate self-contained HTML previews and decision pages, share authenticated phone previews via Cloudflare Tunnel, and run credential workflows via the mp CLI.",
   "author": {
     "name": "mobile-preview contributors"

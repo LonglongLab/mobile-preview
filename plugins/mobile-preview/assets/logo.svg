@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#bg)"/>
+  <!-- Phone frame -->
+  <rect x="42" y="24" width="44" height="80" rx="10" fill="#0F172A" stroke="#F8FAFC" stroke-width="3.5"/>
+  <!-- Top notch -->
+  <rect x="57" y="30" width="14" height="3" rx="1.5" fill="#64748B"/>
+  <!-- Preview cards on screen -->
+  <rect x="49" y="40" width="30" height="16" rx="4" fill="#38BDF8" fill-opacity="0.28" stroke="#38BDF8" stroke-width="1.5"/>
+  <rect x="49" y="61" width="30" height="10" rx="3" fill="#F8FAFC" fill-opacity="0.16"/>
+  <rect x="49" y="75" width="20" height="10" rx="3" fill="#34D399"/>
+  <!-- Home bar -->
+  <rect x="56" y="95" width="16" height="3" rx="1.5" fill="#94A3B8"/>
+  <!-- Tunnel signal arcs -->
+  <path d="M26 52C21 57 21 71 26 76" stroke="#E0F2FE" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M33 58C30 61 30 67 33 70" stroke="#7DD3FC" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M102 52C107 57 107 71 102 76" stroke="#E0F2FE" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M95 58C98 61 98 67 95 70" stroke="#7DD3FC" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

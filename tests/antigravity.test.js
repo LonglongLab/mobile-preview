@@ -535,6 +535,7 @@ test('install-antigravity-plugin.mjs 安装独立插件包（含 references/）�
 
   assert.ok(existsSync(join(dest, 'plugin.json')))
   assert.ok(existsSync(join(dest, 'hooks.json')))
+  assert.ok(existsSync(join(dest, 'assets', 'logo.svg')))
   assert.ok(existsSync(join(dest, 'hooks', 'antigravity.mjs')))
   assert.ok(existsSync(join(dest, 'scripts', 'check-prerequisites.mjs')))
   assert.ok(existsSync(join(dest, 'skills', 'mobile-preview', 'SKILL.md')))

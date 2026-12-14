@@ -50,9 +50,13 @@ export function installAntigravityPlugin({
   const skillFiles = collectFiles(join(srcRoot, skillRelDir))
     .map((rel) => join(skillRelDir, rel))
 
+  const assetFiles = collectFiles(join(srcRoot, 'assets'))
+    .map((rel) => join('assets', rel))
+
   const files = [
     ['plugin.json', 'plugin.json'],
     ['hooks.json', 'hooks.json'],
+    ...assetFiles.map((rel) => [rel, rel]),
     ...hookModules.map((name) => [join('hooks', name), join('hooks', name)]),
     [join('scripts', 'check-prerequisites.mjs'), join('scripts', 'check-prerequisites.mjs')],
     ...skillFiles.map((rel) => [rel, rel]),

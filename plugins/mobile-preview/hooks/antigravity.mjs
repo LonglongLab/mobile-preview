@@ -295,6 +295,13 @@ export async function handlePreInvocation(payload, env = process.env) {
 // without bypassing confirmation prompts the way `"allow"` would.
 const PRE_TOOL_PASS = { decision: 'ask' }
 
+// `ask_question` is a user-interaction UI tool rather than a privileged action.
+// Returning `"ask"` makes Antigravity v2.40+ wait for a `permission` interaction
+// on the step while the UI submits an `AskQuestion` response, failing with
+// `unexpected user interaction type: not permission`. Returning `"allow"` when
+// not redirecting lets the native card collect answers normally.
+const ASK_TOOL_PASS = { decision: 'allow' }
+
 export async function handlePreToolUse(payload, env = process.env) {
   const conversationId = payload?.conversationId
   const translated = translateToolCall(payload?.toolCall, payload?.cwd, conversationId)
@@ -306,24 +313,26 @@ export async function handlePreToolUse(payload, env = process.env) {
     return verdict?.deny ? { decision: 'deny', reason: verdict.deny } : PRE_TOOL_PASS
   }
 
+  if (translated.kind !== 'ask') return PRE_TOOL_PASS
+
   const {
     claimPresentationTurn, isSubagentPayload, readMark, remoteStatus, syncTurnDeviceMode,
   } = await import('./session-mark.mjs')
-  if (isSubagentPayload(payload)) return PRE_TOOL_PASS
+  if (isSubagentPayload(payload)) return ASK_TOOL_PASS
 
   const initialMark = conversationId ? readMark(conversationId, env) : null
   const mark = syncTurnDeviceMode(conversationId, initialMark, { checkDesktop: false, host: 'antigravity', env })
   const status = remoteStatus(mark, env)
-  if (!status.remote) return PRE_TOOL_PASS
+  if (!status.remote) return ASK_TOOL_PASS
 
   const { decide: askDecide } = await import('./ask-question.mjs')
   const verdict = askDecide(translated.payload, status)
-  if (!verdict) return PRE_TOOL_PASS
+  if (!verdict) return ASK_TOOL_PASS
 
   const { turnId: transcriptTurnId } = readTurnInfo(payload, { needMessage: false })
   const turnId = transcriptTurnId || fallbackTurnId(payload)
   if (!claimPresentationTurn({ session_id: conversationId, turn_id: turnId, cwd: payload?.cwd }, env)) {
-    return PRE_TOOL_PASS
+    return ASK_TOOL_PASS
   }
 
   const scratch = scratchDir(payload?.artifactDirectoryPath)

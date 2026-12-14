@@ -258,7 +258,7 @@ test('PreToolUse ask_question 在本机和未知模式下放行原生选择器�
     args: { questions: [{ question: '选哪个方案？', options: ['A', 'B', 'C'].map((x) => x.repeat(170)), is_multi_select: false }] },
   }
 
-  // 简单问题、未知模式、已确认本机均放行原生 ask_question。
+  // 简单问题、未知模式、已确认本机均放行原生 ask_question（返回 allow 以免触发 v2.40+ 权限交互错配）。
   writeMark('agy-ask', { manualRemote: true }, env)
   assert.deepEqual(runAgyHook({
     hookEventName: 'PreToolUse',
@@ -267,7 +267,7 @@ test('PreToolUse ask_question 在本机和未知模式下放行原生选择器�
     artifactDirectoryPath: artifactDir,
     cwd: '/repo',
     toolCall: simpleAsk,
-  }, env), { decision: 'ask' })
+  }, env), { decision: 'allow' })
 
   writeMark('agy-unknown', {}, env)
   assert.deepEqual(runAgyHook({
@@ -277,7 +277,7 @@ test('PreToolUse ask_question 在本机和未知模式下放行原生选择器�
     artifactDirectoryPath: artifactDir,
     cwd: '/repo',
     toolCall: heavyAsk,
-  }, env), { decision: 'ask' })
+  }, env), { decision: 'allow' })
   assert.equal(readMark('agy-unknown', env)?.awaitingManualRemote, undefined)
 
   writeMark('agy-local', { manualRemote: false }, env)
@@ -288,7 +288,7 @@ test('PreToolUse ask_question 在本机和未知模式下放行原生选择器�
     artifactDirectoryPath: artifactDir,
     cwd: '/repo',
     toolCall: heavyAsk,
-  }, env), { decision: 'ask' })
+  }, env), { decision: 'allow' })
 
   // 已确认远端 -> 拦截重型提问并提示交互页与 scratch 目录，且消耗本轮预算使 Stop 不再重复纠偏。
   writeMark('agy-remote', { manualRemote: true }, env)
@@ -307,7 +307,7 @@ test('PreToolUse ask_question 在本机和未知模式下放行原生选择器�
   assert.match(remoteAsk.reason, /IsDaemon: true/)
   assert.match(remoteAsk.reason, /C:\/brain\/conv-ask\/scratch\//)
 
-  // 同轮第二次重型提问超出单轮表现预算，返回 { decision: 'ask' }。
+  // 同轮第二次重型提问超出单轮表现预算，返回 { decision: 'allow' }。
   assert.deepEqual(runAgyHook({
     hookEventName: 'PreToolUse',
     conversationId: 'agy-remote',
@@ -315,7 +315,7 @@ test('PreToolUse ask_question 在本机和未知模式下放行原生选择器�
     artifactDirectoryPath: artifactDir,
     cwd: '/repo',
     toolCall: heavyAsk,
-  }, env), { decision: 'ask' })
+  }, env), { decision: 'allow' })
 
   const reportText = '## 背景\n## 范围\n' + '说明文字。'.repeat(350) + '\n## 对比\n## 结论'
   const stopTranscript = writeTranscript(logDir, [
@@ -712,7 +712,7 @@ test('Antigravity 子代理（parentConversationId / SUBAGENT）豁免表现与�
         args: { questions: [{ question: '选哪个？', options: ['A', 'B', 'C'].map((x) => x.repeat(170)) }] },
       },
       ...marker,
-    }, env), { decision: 'ask' })
+    }, env), { decision: 'allow' })
 
     assert.deepEqual(runAgyHook({
       hookEventName: 'Stop',

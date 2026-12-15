@@ -8,7 +8,10 @@ import {
   REMOTE_CONTEXT,
   ancestorCommandLines,
   detectRemoteSession,
+  detectSessionMode,
   hasHappyAncestor,
+  hasNonInteractiveAncestor,
+  isNonInteractiveCommandLine,
 } from '../plugins/mobile-preview/hooks/session-start.mjs'
 import { COMMANDS, commandGroup } from '../src/usage.js'
 
@@ -225,4 +228,101 @@ test('hooks.json 在两个宿主都自动发现的位置，挂在 SessionStart �
       join(ROOT, 'plugins', 'mobile-preview', dir, 'plugin.json'), 'utf8'))
     assert.equal(manifest.hooks, undefined, `${dir}/plugin.json 不该再显式声明 hooks 路径`)
   }
+})
+
+test('命令行识别：准确区分 agy -p / codex exec / claude -p 无交互运行与普通交互会话', () => {
+  for (const headless of [
+    '"C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe" -p hi --output-format json --print-timeout 30s',
+    'agy --print "分析工单"',
+    'agy --prompt="summary"',
+    'agy --model gemini-4-neon --output-format=json',
+    'agy --json-schema schema.json',
+    'agy --input-format stream-json --output-format stream-json',
+    'codex exec "summarize"',
+    'codex.exe -a never --sandbox read-only exec --json -',
+    'node "C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js" -p work exec "check"',
+    'codex e "quick"',
+    'claude.exe -p "summarize"',
+    'node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --print --output-format json',
+  ]) {
+    assert.equal(isNonInteractiveCommandLine(headless), true, `应当识别为无交互：${headless}`)
+  }
+
+  for (const interactive of [
+    '"C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe"',
+    'agy --resume conv-1',
+    'agy -c',
+    'agy -i "explain agy -p --print"',
+    'agy --prompt-interactive "check --output-format"',
+    'agy --remote-control',
+    'agy acp',
+    'node C:\\tools\\wrapper.js -p 3000',
+    'codex.exe',
+    'codex.exe -p work-profile',
+    'codex.exe app-server --listen stdio://',
+    'codex "explain codex exec"',
+    'claude "explain claude -p"',
+    'claude --model sonnet',
+  ]) {
+    assert.equal(isNonInteractiveCommandLine(interactive), false, `不应误判交互会话：${interactive}`)
+  }
+})
+
+test('detectSessionMode 优先级：MP_NONINTERACTIVE 最高，Happy 压过 --print 与 CI，非 Happy 的 headless CLI 自动豁免', () => {
+  const headlessAgy = fakeTree([
+    'node "antigravity.mjs"',
+    '"C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe" -p "分析工单" --output-format json',
+    'node C:\\srv\\feedback-platform\\executor.js',
+  ])
+  const happyAgy = fakeTree([
+    'node "antigravity.mjs"',
+    'agy.exe --print',
+    'node C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\happy\\dist\\index.mjs',
+  ])
+  const codexExec = fakeTree([
+    'node "session-start.mjs"',
+    'codex.exe -a never exec --json -',
+  ])
+
+  assert.deepEqual(
+    detectSessionMode(codexEnv({}), { platform: 'win32', run: headlessAgy }),
+    { remote: false, via: 'headless', nonInteractive: true },
+  )
+  assert.deepEqual(
+    detectSessionMode(codexEnv({}), { platform: 'win32', run: codexExec }),
+    { remote: false, via: 'headless', nonInteractive: true },
+  )
+  assert.deepEqual(
+    detectSessionMode(codexEnv({}), { platform: 'win32', run: happyAgy }),
+    { remote: true, via: 'process-tree', nonInteractive: false },
+  )
+
+  // 显式 MP_NONINTERACTIVE=1 压过一切（包括 Happy），且不扫进程树。
+  let called = 0
+  const spy = () => { called += 1; return '' }
+  assert.deepEqual(
+    detectSessionMode(codexEnv({ MP_NONINTERACTIVE: '1', HAPPY_PROJECT_ROOT: '/src/happy' }), { run: spy }),
+    { remote: false, via: 'env', nonInteractive: true },
+  )
+  assert.equal(called, 0)
+
+  // 显式 MP_NONINTERACTIVE=0 强制交互（可覆盖 CI 与无交互 CLI 进程树）。
+  assert.deepEqual(
+    detectSessionMode(codexEnv({ MP_NONINTERACTIVE: '0', CI: 'true' }), { platform: 'win32', run: headlessAgy }),
+    { remote: false, via: null, nonInteractive: false },
+  )
+
+  // CI / NONINTERACTIVE / MP_SECRET_REVIEW 自动静音；CI=false 不静音；Happy 优先于环境 CI。
+  for (const extra of [{ CI: 'true' }, { CI: '1' }, { NONINTERACTIVE: '1' }, { MP_SECRET_REVIEW: '1' }]) {
+    assert.deepEqual(
+      detectSessionMode(env(extra), { run: spy }),
+      { remote: false, via: 'env', nonInteractive: true },
+    )
+  }
+  assert.deepEqual(detectSessionMode(env({ CI: 'false' }), { run: spy }), { remote: false, via: null, nonInteractive: false })
+  assert.deepEqual(detectSessionMode(env({ CI: 'true', HAPPY_PROJECT_ROOT: '/src/happy' }), { run: spy }), {
+    remote: true, via: 'env', nonInteractive: false,
+  })
+  assert.equal(hasNonInteractiveAncestor(['agy -p hi']), true)
+  assert.equal(called, 0)
 })

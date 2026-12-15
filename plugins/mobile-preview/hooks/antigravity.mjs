@@ -209,17 +209,29 @@ export function translateToolCall(toolCall, cwd, sessionId) {
   }
 }
 
+function isAntigravityCli(payload) {
+  return payload?.trajectorySource === 'CORTEX_TRAJECTORY_SOURCE_CLI'
+    || /[\\/]antigravity-cli[\\/]/i.test(String(payload?.transcriptPath ?? ''))
+    || /[\\/]antigravity-cli[\\/]/i.test(String(payload?.artifactDirectoryPath ?? ''))
+}
+
 export async function handleSessionStart(payload, env = process.env, detectOptions = {}) {
-  const { isSubagentPayload, pruneMarks, readMark, remoteStatus } = await import('./session-mark.mjs')
-  if (isSubagentPayload(payload)) return {}
-  const { detectRemoteSession, sessionContext } = await import('./session-start.mjs')
+  const {
+    isNonInteractiveEnv, isSubagentPayload, pruneMarks, readMark, remoteStatus, writeMark,
+  } = await import('./session-mark.mjs')
+  if (isSubagentPayload(payload) || isNonInteractiveEnv(env)) return {}
+  const { detectSessionMode, sessionContext } = await import('./session-start.mjs')
   const conversationId = payload?.conversationId
   // Desktop Antigravity sessions never run inside Happy, so skip the Windows
-  // process-tree scan there. CLI runs (`agy --print`) can be driven by Happy.
-  const isCli = payload?.trajectorySource === 'CORTEX_TRAJECTORY_SOURCE_CLI'
-    || /[\\/]antigravity-cli[\\/]/i.test(String(payload?.transcriptPath ?? ''))
-  const detected = detectRemoteSession(isCli ? env : { ...env, CLAUDECODE: '1' }, detectOptions)
+  // process-tree scan there. CLI runs (`agy --print`) can be driven by Happy
+  // (interactive phone session) or headless automation (`agy -p`).
+  const isCli = isAntigravityCli(payload)
+  const detected = detectSessionMode(isCli ? env : { ...env, CLAUDECODE: '1' }, detectOptions)
   if (conversationId) pruneMarks(env)
+  if (detected.nonInteractive) {
+    if (conversationId) writeMark(conversationId, { remote: false, via: detected.via, nonInteractive: true }, env)
+    return {}
+  }
   const context = sessionContext(
     { session_id: conversationId, cwd: payload?.cwd, source: 'startup' },
     detected,
@@ -235,11 +247,13 @@ export async function handleSessionStart(payload, env = process.env, detectOptio
 
 export async function handlePreInvocation(payload, env = process.env) {
   const {
-    envSaysHardRemote, hasHappyWake, isSubagentPayload, readMark, syncTurnDeviceMode, writeMark,
+    envSaysHardRemote, hasHappyWake, isNonInteractiveEnv, isNonInteractiveMark, isSubagentPayload,
+    readMark, syncTurnDeviceMode, writeMark,
   } = await import('./session-mark.mjs')
-  if (isSubagentPayload(payload)) return {}
+  if (isSubagentPayload(payload) || isNonInteractiveEnv(env)) return {}
   const conversationId = payload?.conversationId
   const mark = conversationId ? readMark(conversationId, env) : null
+  if (isNonInteractiveMark(mark, env)) return {}
 
   // Fast path for normal turns: skip transcript parsing and disk writes unless
   // awaiting manual device confirmation, running under Happy/hard-remote, or
@@ -316,11 +330,13 @@ export async function handlePreToolUse(payload, env = process.env) {
   if (translated.kind !== 'ask') return PRE_TOOL_PASS
 
   const {
-    claimPresentationTurn, isSubagentPayload, readMark, remoteStatus, syncTurnDeviceMode,
+    claimPresentationTurn, isNonInteractiveEnv, isNonInteractiveMark, isSubagentPayload,
+    readMark, remoteStatus, syncTurnDeviceMode,
   } = await import('./session-mark.mjs')
-  if (isSubagentPayload(payload)) return ASK_TOOL_PASS
+  if (isSubagentPayload(payload) || isNonInteractiveEnv(env)) return ASK_TOOL_PASS
 
   const initialMark = conversationId ? readMark(conversationId, env) : null
+  if (isNonInteractiveMark(initialMark, env)) return ASK_TOOL_PASS
   const mark = syncTurnDeviceMode(conversationId, initialMark, { checkDesktop: false, host: 'antigravity', env })
   const status = remoteStatus(mark, env)
   if (!status.remote) return ASK_TOOL_PASS
@@ -340,12 +356,13 @@ export async function handlePreToolUse(payload, env = process.env) {
   return { decision: 'deny', reason }
 }
 
-export async function handleStop(payload, env = process.env) {
+export async function handleStop(payload, env = process.env, detectOptions = {}) {
   const {
-    claimPresentationTurn, hasOpenInteraction, htmlRepliesOn, isSubagentPayload, readMark,
+    claimPresentationTurn, envForcesInteractive, envSaysHardRemote, hasOpenInteraction,
+    htmlRepliesOn, isNonInteractiveEnv, isNonInteractiveMark, isSubagentPayload, readMark,
     recordConfirmAsk, remoteStatus, syncTurnDeviceMode, writeMark,
   } = await import('./session-mark.mjs')
-  if (isSubagentPayload(payload)) return { decision: '' }
+  if (isSubagentPayload(payload) || isNonInteractiveEnv(env)) return { decision: '' }
   if (payload?.continuationActive === true) return { decision: '' }
   if (payload?.fullyIdle === false) return { decision: '' }
   if (payload?.terminationReason && payload.terminationReason !== 'NO_TOOL_CALL') {
@@ -353,6 +370,9 @@ export async function handleStop(payload, env = process.env) {
   }
 
   const conversationId = payload?.conversationId
+  const initialMark = conversationId ? readMark(conversationId, env) : null
+  if (isNonInteractiveMark(initialMark, env)) return { decision: '' }
+
   const {
     turnId: transcriptTurnId,
     lastAssistantMessage,
@@ -362,7 +382,6 @@ export async function handleStop(payload, env = process.env) {
   if (hasEntries && !hasUserInput) return { decision: '' }
   if (!lastAssistantMessage) return { decision: '' }
 
-  const initialMark = conversationId ? readMark(conversationId, env) : null
   const mark = syncTurnDeviceMode(conversationId, initialMark, { checkDesktop: false, host: 'antigravity', env })
   const status = remoteStatus(mark, env)
   const { decide: stopDecide } = await import('./stop.mjs')
@@ -382,6 +401,19 @@ export async function handleStop(payload, env = process.env) {
   // Antigravity Stop only supports continuing the loop or stopping; local
   // decision hints must not force-continue a completed desk response.
   if (!verdict || !verdict.block) return { decision: '' }
+
+  // Safety net for resumed or hot-enabled headless CLI runs (`agy -p --resume`)
+  // where SessionStart did not mark this invocation as non-interactive.
+  if (!envForcesInteractive(env) && !mark?.remote && !envSaysHardRemote(env) && isAntigravityCli(payload)) {
+    const { detectSessionMode } = await import('./session-start.mjs')
+    const detected = detectSessionMode(env, detectOptions)
+    if (detected.nonInteractive) {
+      if (conversationId) {
+        writeMark(conversationId, { remote: false, via: detected.via, nonInteractive: true }, env)
+      }
+      return { decision: '' }
+    }
+  }
 
   const turnId = transcriptTurnId || fallbackTurnId(payload)
   if (verdict.kind !== 'preview'

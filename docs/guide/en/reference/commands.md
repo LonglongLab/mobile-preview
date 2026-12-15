@@ -92,7 +92,11 @@ The switch applies to every session on this machine and lives in
 the rule up front, and the `Stop` hook sends back a long structured reply written in
 the chat anyway. At the computer the page is shown the host's own way or as a file
 path; when the user may be elsewhere it goes out through `mp start --serve`. Short
-answers, code to copy and logs are unaffected.
+answers, code to copy and logs are unaffected. Non-interactive and automated runs
+(non-Happy `agy -p`/`--print`, `codex exec`, or `MP_NONINTERACTIVE=1` /
+`NONINTERACTIVE=1` / `CI=true`) skip presentation and device-confirmation hooks
+automatically while keeping secret protection active; set `MP_HTML=off` to override
+HTML replies for a single process.
 
 ## mp secret
 

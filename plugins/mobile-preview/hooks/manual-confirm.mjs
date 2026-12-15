@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
 import {
-  isSubagentPayload, readMark, syncTurnDeviceMode, writeDeviceMode, writeMark,
+  isNonInteractiveEnv, isNonInteractiveMark, isSubagentPayload, readMark,
+  syncTurnDeviceMode, writeDeviceMode, writeMark,
 } from './session-mark.mjs'
 
 // Only an answer to our pending question counts. Ordinary messages about a
@@ -46,7 +47,9 @@ export function rememberConfirmation(payload, env = process.env) {
 
 async function main() {
   const payload = await readPayload()
-  if (isSubagentPayload(payload)) return
+  if (isSubagentPayload(payload) || isNonInteractiveEnv(process.env)) return
+  const existingMark = payload?.session_id ? readMark(payload.session_id) : null
+  if (isNonInteractiveMark(existingMark, process.env)) return
   // A host-independent turn marker; no prompt content is persisted. Reusing
   // the host's turn id keeps later events that do and do not carry `turn_id`
   // on the same key, so one turn cannot be corrected twice.

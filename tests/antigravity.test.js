@@ -11,7 +11,10 @@ import {
   antigravityDeliveryNote,
   extractUserText,
   handleAntigravityHook,
+  handlePreInvocation,
+  handlePreToolUse,
   handleSessionStart,
+  handleStop,
   readTurnInfo,
 } from '../plugins/mobile-preview/hooks/antigravity.mjs'
 import { HTML_CONTEXT, HTML_LOCAL_CONTEXT, REMOTE_CONTEXT } from '../plugins/mobile-preview/hooks/session-start.mjs'
@@ -792,4 +795,213 @@ test('PreInvocation 普通本机回合走快路径，不读取 transcript 也不
   }, env)
   assert.deepEqual(out, {})
   assert.equal(readMark('agy-fast-path', env), null)
+})
+
+test('后台无交互 agy -p 会话自动识别并豁免 HTML/决策/设备拦截，密钥保护照旧生效', async () => {
+  const env = tempEnv()
+  writeSettings({ htmlReplies: true }, env)
+  writeDeviceMode('remote', {}, env)
+
+  const cliLogDir = join(mkdtempSync(join(tmpdir(), 'mp-agy-cli-')), 'antigravity-cli', 'brain', 'agy-headless')
+  mkdirSync(cliLogDir, { recursive: true })
+  const report = '## 根因\n## 影响面\n' + '工单分析详情说明。'.repeat(320) + '\n## 建议方案\n## 后续动作'
+  const transcriptPath = writeTranscript(cliLogDir, [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n分析工单 #42\n</USER_REQUEST>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: report },
+  ])
+
+  const fakeHeadlessTree = () => [
+    'node "antigravity.mjs"',
+    'cmd /s /c "node ./hooks/antigravity.mjs"',
+    '"C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe" -p "分析工单 #42" --output-format json',
+    'node C:\\srv\\feedback-platform\\executor.js',
+  ].join('\r\n')
+
+  // 1) SessionStart 自动识别非 Happy 的 agy -p：不注入任何 HTML/remote 提示，并写入 nonInteractive 标记。
+  const start = await handleSessionStart({
+    hookEventName: 'SessionStart',
+    conversationId: 'agy-headless',
+    transcriptPath,
+    artifactDirectoryPath: cliLogDir,
+    cwd: 'C:\\repo',
+  }, env, { platform: 'win32', run: fakeHeadlessTree })
+  assert.deepEqual(start, {})
+  assert.equal(readMark('agy-headless', env).nonInteractive, true)
+  assert.equal(readMark('agy-headless', env).remote, false)
+
+  // 2) PreInvocation、ask_question、Stop 全部静默放行，不烧重试轮次也不改全局模式。
+  const preInv = await handlePreInvocation({
+    hookEventName: 'PreInvocation',
+    conversationId: 'agy-headless',
+    transcriptPath,
+    lastUserInput: '<USER_REQUEST>\n本机\n</USER_REQUEST>',
+    invocationNum: 0,
+  }, env)
+  assert.deepEqual(preInv, {})
+  assert.equal(readDeviceMode(env).mode, 'remote')
+
+  const askOut = await handlePreToolUse({
+    hookEventName: 'PreToolUse',
+    conversationId: 'agy-headless',
+    transcriptPath,
+    toolCall: {
+      id: 'q1',
+      name: 'ask_question',
+      args: { questions: [{ question: '选哪个？', options: ['A', 'B', 'C'].map((x) => x.repeat(170)) }] },
+    },
+  }, env)
+  assert.deepEqual(askOut, { decision: 'allow' })
+
+  const stopOut = await handleStop({
+    hookEventName: 'Stop',
+    conversationId: 'agy-headless',
+    transcriptPath,
+    artifactDirectoryPath: cliLogDir,
+    cwd: 'C:\\repo',
+    terminationReason: 'NO_TOOL_CALL',
+    fullyIdle: true,
+    continuationActive: false,
+  }, env)
+  assert.deepEqual(stopOut, { decision: '' })
+  assert.equal(readMark('agy-headless', env).reportBlocks, undefined)
+
+  // 3) PreToolUse 密钥保护仍然生效。
+  const secOut = await handlePreToolUse({
+    hookEventName: 'PreToolUse',
+    conversationId: 'agy-headless',
+    transcriptPath,
+    toolCall: { id: 'sec1', name: 'run_command', args: { CommandLine: 'mp secret run -- node -e 1' } },
+  }, env)
+  assert.equal(secOut.decision, 'deny')
+
+  // 4) 同一会话后续在交互式 agy TUI 里 resume 时，SessionStart 清除 nonInteractive 并恢复提示。
+  const fakeTuiTree = () => [
+    'node "antigravity.mjs"',
+    '"C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe" --resume agy-headless',
+  ].join('\r\n')
+  const resumed = await handleSessionStart({
+    hookEventName: 'SessionStart',
+    conversationId: 'agy-headless',
+    transcriptPath,
+    artifactDirectoryPath: cliLogDir,
+    cwd: 'C:\\repo',
+  }, env, { platform: 'win32', run: fakeTuiTree })
+  assert.ok(resumed.injectSteps?.[0]?.systemMessage?.systemMessage.includes(REMOTE_CONTEXT))
+  assert.equal(readMark('agy-headless', env).nonInteractive, undefined)
+})
+
+test('未经过 SessionStart（或旧交互会话被 agy -p --resume 续跑）时，Stop 兜底检查进程树免拦截', async () => {
+  const env = tempEnv()
+  writeSettings({ htmlReplies: true }, env)
+  writeDeviceMode('local', {}, env)
+
+  const cliLogDir = join(mkdtempSync(join(tmpdir(), 'mp-agy-resume-')), 'antigravity-cli', 'brain', 'agy-resumed')
+  mkdirSync(cliLogDir, { recursive: true })
+  const report = '## 背景\n## 现状\n' + '完整分析内容。'.repeat(320) + '\n## 方案\n## 结论'
+  const transcriptPath = writeTranscript(cliLogDir, [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n出报告\n</USER_REQUEST>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: report },
+  ])
+
+  // 模拟之前交互式创建的 mark（无 nonInteractive），随后被后台 agy -p --resume 续跑。
+  writeMark('agy-resumed', { remote: false }, env)
+  const fakeHeadlessResume = () => [
+    'node "antigravity.mjs"',
+    '"C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe" -p "总结" --resume agy-resumed',
+  ].join('\r\n')
+  const headlessStop = await handleStop({
+    hookEventName: 'Stop',
+    conversationId: 'agy-resumed',
+    transcriptPath,
+    artifactDirectoryPath: cliLogDir,
+    cwd: 'C:\\repo',
+    terminationReason: 'NO_TOOL_CALL',
+    fullyIdle: true,
+    continuationActive: false,
+  }, env, { platform: 'win32', run: fakeHeadlessResume })
+  assert.deepEqual(headlessStop, { decision: '' })
+  assert.equal(readMark('agy-resumed', env).nonInteractive, true)
+  assert.equal(readMark('agy-resumed', env).reportBlocks, undefined)
+
+  // 对照：普通交互式 agy TUI 在 Stop 时仍然正常触发 HTML 报告续跑。
+  writeMark('agy-tui-stop', { remote: false }, env)
+  const fakeTui = () => [
+    'node "antigravity.mjs"',
+    '"C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe"',
+  ].join('\r\n')
+  const tuiStop = await handleStop({
+    hookEventName: 'Stop',
+    conversationId: 'agy-tui-stop',
+    transcriptPath,
+    artifactDirectoryPath: cliLogDir,
+    cwd: 'C:\\repo',
+    terminationReason: 'NO_TOOL_CALL',
+    fullyIdle: true,
+    continuationActive: false,
+  }, env, { platform: 'win32', run: fakeTui })
+  assert.equal(tuiStop.decision, 'continue')
+  assert.match(tuiStop.reason, /mp html on/)
+})
+
+test('MP_NONINTERACTIVE / CI / MP_HTML 环境变量在 Antigravity 全部表现钩子中生效且不削弱密钥拦截', () => {
+  const env = tempEnv()
+  writeSettings({ htmlReplies: true }, env)
+  writeDeviceMode('remote', {}, env)
+  const logDir = mkdtempSync(join(tmpdir(), 'mp-agy-env-'))
+  const report = '## 一\n## 二\n' + '详细分析。'.repeat(320) + '\n## 三\n## 四\nhttp://localhost:5173/'
+  const transcriptPath = writeTranscript(logDir, [
+    { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n分析\n</USER_REQUEST>' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', content: report },
+  ])
+
+  for (const extra of [
+    { MP_NONINTERACTIVE: '1', HAPPY_PROJECT_ROOT: '/src/happy' },
+    { CI: 'true' },
+    { NONINTERACTIVE: '1' },
+    { MP_SECRET_REVIEW: '1' },
+  ]) {
+    const runEnv = { ...env, ...extra }
+    assert.deepEqual(runAgyHook({
+      hookEventName: 'SessionStart',
+      conversationId: 'agy-env-quiet',
+      artifactDirectoryPath: 'C:\\brain\\env',
+    }, runEnv), {})
+    assert.equal(readMark('agy-env-quiet', env), null)
+
+    assert.deepEqual(runAgyHook({
+      hookEventName: 'Stop',
+      conversationId: 'agy-env-quiet',
+      transcriptPath,
+      terminationReason: 'NO_TOOL_CALL',
+      fullyIdle: true,
+      continuationActive: false,
+    }, runEnv), { decision: '' })
+
+    const sec = runAgyHook({
+      hookEventName: 'PreToolUse',
+      conversationId: 'agy-env-quiet',
+      toolCall: { id: 'sec1', name: 'run_command', args: { CommandLine: 'mp secret run -- node -e 1' } },
+    }, runEnv)
+    assert.equal(sec.decision, 'deny')
+  }
+
+  // MP_HTML=off 只关闭本进程 HTML 报告拦截，不关闭远端 localhost 预览守护。
+  const localReportTranscript = writeTranscript(logDir, [
+    { step_index: 2, type: 'USER_INPUT', content: '<USER_REQUEST>\n分析\n</USER_REQUEST>' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', content: '## 一\n## 二\n' + '详细分析。'.repeat(320) + '\n## 三\n## 四' },
+  ])
+  writeDeviceMode('local', {}, env)
+  assert.deepEqual(runAgyHook({
+    hookEventName: 'SessionStart',
+    conversationId: 'agy-no-html',
+    artifactDirectoryPath: 'C:\\brain\\no-html',
+  }, { ...env, MP_HTML: 'off' }), {})
+  assert.deepEqual(runAgyHook({
+    hookEventName: 'Stop',
+    conversationId: 'agy-no-html',
+    transcriptPath: localReportTranscript,
+    terminationReason: 'NO_TOOL_CALL',
+    fullyIdle: true,
+    continuationActive: false,
+  }, { ...env, MP_HTML: 'off' }), { decision: '' })
 })

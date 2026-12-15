@@ -23,8 +23,8 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
 import {
-  claudeLocalUnbridged, envSaysHardRemote, htmlRepliesOn, isSubagentPayload,
-  pruneMarks, readDeviceMode, readMark, writeMark,
+  claudeLocalUnbridged, envForcesInteractive, envSaysHardRemote, htmlRepliesOn,
+  isNonInteractiveEnv, isSubagentPayload, pruneMarks, readDeviceMode, readMark, writeMark,
 } from './session-mark.mjs'
 import { PAGE_STYLE, SCOPE } from './prompt-policy.mjs'
 
@@ -55,7 +55,7 @@ function windowsAncestorQuery(pid) {
     '$t=@{}; Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CommandLine |',
     'ForEach-Object { $t[[int]$_.ProcessId] = $_ };',
     `$id=${pid}; for($i=0; $i -lt ${ANCESTOR_DEPTH}; $i++){`,
-    '$p=$t[$id]; if(-not $p){break}; Write-Output $p.CommandLine; $id=[int]$p.ParentProcessId }',
+    "$p=$t[$id]; if(-not $p){break}; if($p.CommandLine){ Write-Output ($p.CommandLine -replace '[\\r\\n]+',' ') }; $id=[int]$p.ParentProcessId }",
   ].join(' ')
 }
 
@@ -104,15 +104,209 @@ export function hasHappyAncestor(commandLines) {
   return commandLines.some((line) => HAPPY_PACKAGE.test(line) || HAPPY_LAUNCHER.test(line))
 }
 
-export function detectRemoteSession(env = process.env, options = {}) {
-  if (envSaysHardRemote(env)) return { remote: true, via: 'env' }
+// Quote-respecting word split for process command lines so a prompt string
+// containing "-p" or "exec" is never mistaken for a CLI flag or subcommand.
+export function splitCommandWords(command) {
+  const text = String(command ?? '')
+  const out = []
+  let cur = null
+  let quote = null
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i]
+    if (quote === '"') {
+      if (c === '\\' && text[i + 1] === '"') {
+        cur += '"'
+        i += 1
+        continue
+      }
+      if (c === '"') {
+        quote = null
+        continue
+      }
+      cur += c
+      continue
+    }
+    if (quote === "'") {
+      if (c === "'") quote = null
+      else cur += c
+      continue
+    }
+    if (c === '"' || c === "'") {
+      quote = c
+      cur = cur ?? ''
+      continue
+    }
+    if (/\s/.test(c)) {
+      if (cur !== null) out.push(cur)
+      cur = null
+      continue
+    }
+    cur = (cur ?? '') + c
+  }
+  if (cur !== null) out.push(cur)
+  return out
+}
+
+const baseExe = (token) => String(token ?? '')
+  .replace(/^.*[\\/]/, '')
+  .replace(/\.(?:exe|cmd|bat|ps1)$/i, '')
+  .toLowerCase()
+
+const RUNTIME_INLINE_FLAGS = new Set(['-e', '--eval', '-p', '--print'])
+const RUNTIME_VALUE_FLAGS = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader',
+  '--conditions', '-C', '--env-file', '--env-file-if-exists',
+])
+
+function extractCliInvocation(command) {
+  const words = splitCommandWords(command)
+  if (!words.length) return null
+  const first = baseExe(words[0])
+  if (first === 'agy' || first === 'codex' || first === 'claude') {
+    return { cli: first, args: words.slice(1) }
+  }
+  if (first === 'node' || first === 'bun' || first === 'deno') {
+    for (let i = 1; i < words.length; i += 1) {
+      const tok = words[i]
+      if (tok === '--') return null
+      if (tok.startsWith('-')) {
+        const flag = tok.includes('=') ? tok.slice(0, tok.indexOf('=')) : tok
+        if (RUNTIME_INLINE_FLAGS.has(flag)) return null
+        if (!tok.includes('=') && RUNTIME_VALUE_FLAGS.has(flag)) i += 1
+        continue
+      }
+      const scriptBase = tok.replace(/^.*[\\/]/, '').toLowerCase()
+      if (/[\\/]@openai[\\/]codex[\\/]/i.test(tok) || /^codex(?:\.[cm]?js)?$/.test(scriptBase)) {
+        return { cli: 'codex', args: words.slice(i + 1) }
+      }
+      if (/[\\/]@anthropic-ai[\\/]claude-code[\\/]/i.test(tok)) {
+        return { cli: 'claude', args: words.slice(i + 1) }
+      }
+      if (/^agy(?:\.[cm]?js)?$/.test(scriptBase)) {
+        return { cli: 'agy', args: words.slice(i + 1) }
+      }
+      return null
+    }
+  }
+  return null
+}
+
+const AGY_HEADLESS_FLAGS = new Set([
+  '-p', '--print', '--prompt', '--output-format', '--input-format', '--json-schema', '--print-timeout',
+])
+const AGY_VALUE_FLAGS = new Set([
+  '--add-dir', '--agent', '--conversation', '-r', '--resume', '--effort',
+  '--log-file', '--mode', '--model', '--project', '--settings', '-i', '--prompt-interactive',
+])
+const CODEX_VALUE_FLAGS = new Set([
+  '-a', '--ask-for-approval', '-c', '--config', '-C', '--cd', '-i', '--image',
+  '-m', '--model', '-p', '--profile', '-s', '--sandbox', '--enable', '--disable',
+  '--add-dir', '--local-provider',
+])
+const CLAUDE_HEADLESS_FLAGS = new Set([
+  '-p', '--print', '--output-format', '--input-format', '--json-schema',
+])
+const CLAUDE_VALUE_FLAGS = new Set([
+  '--add-dir', '--agent', '--agents', '--allowedTools', '--allowed-tools',
+  '--append-system-prompt', '--disallowedTools', '--disallowed-tools',
+  '--fallback-model', '--max-budget-usd', '--max-turns', '--mcp-config',
+  '--model', '--permission-mode', '--permission-prompt-tool', '--resume', '-r',
+  '--session-id', '--setting-sources', '--settings', '--system-prompt', '--tools',
+])
+
+// Recognizes non-interactive / headless CLI runs (`agy -p`, `codex exec`,
+// `claude -p`) so unattended automation does not get HTML/device prompts.
+// Happy also drives `agy --print`, so callers must check Happy/remote first.
+export function isNonInteractiveCommandLine(command) {
+  const inv = extractCliInvocation(command)
+  if (!inv) return false
+  const { cli, args } = inv
+
+  if (cli === 'agy') {
+    let headless = false
+    let remoteControl = false
+    let sawPositional = false
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i]
+      if (tok === '--') break
+      if (tok.startsWith('-')) {
+        const eq = tok.indexOf('=')
+        const flag = eq === -1 ? tok : tok.slice(0, eq)
+        if (flag === '--remote-control') {
+          remoteControl = true
+          continue
+        }
+        if (AGY_HEADLESS_FLAGS.has(flag)) {
+          headless = true
+          if (eq === -1 && args[i + 1] !== undefined && !args[i + 1].startsWith('-')) i += 1
+          continue
+        }
+        if (eq === -1 && AGY_VALUE_FLAGS.has(flag)) i += 1
+        continue
+      }
+      if (!sawPositional) {
+        sawPositional = true
+        if (!headless && tok === 'acp') return false
+      }
+    }
+    return headless && !remoteControl
+  }
+
+  if (cli === 'codex') {
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i]
+      if (tok === '--') break
+      if (tok.startsWith('-')) {
+        const eq = tok.indexOf('=')
+        const flag = eq === -1 ? tok : tok.slice(0, eq)
+        if (eq === -1 && CODEX_VALUE_FLAGS.has(flag)) i += 1
+        continue
+      }
+      return tok === 'exec' || tok === 'e'
+    }
+    return false
+  }
+
+  if (cli === 'claude') {
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i]
+      if (tok === '--') break
+      if (tok.startsWith('-')) {
+        const eq = tok.indexOf('=')
+        const flag = eq === -1 ? tok : tok.slice(0, eq)
+        if (CLAUDE_HEADLESS_FLAGS.has(flag)) return true
+        if (eq === -1 && CLAUDE_VALUE_FLAGS.has(flag)) i += 1
+      }
+    }
+    return false
+  }
+
+  return false
+}
+
+export function hasNonInteractiveAncestor(commandLines) {
+  return commandLines.some((line) => isNonInteractiveCommandLine(line))
+}
+
+export function detectSessionMode(env = process.env, options = {}) {
+  if (isNonInteractiveEnv(env)) return { remote: false, via: 'env', nonInteractive: true }
+  if (envSaysHardRemote(env)) return { remote: true, via: 'env', nonInteractive: false }
 
   // Claude Code always exports its own executable path, so for that host the
   // check above is conclusive and no local session should pay for a scan.
-  if (env.CLAUDECODE) return { remote: false, via: null }
+  if (env.CLAUDECODE) return { remote: false, via: null, nonInteractive: false }
 
-  if (hasHappyAncestor(ancestorCommandLines(options))) return { remote: true, via: 'process-tree' }
-  return { remote: false, via: null }
+  const chain = ancestorCommandLines(options)
+  if (hasHappyAncestor(chain)) return { remote: true, via: 'process-tree', nonInteractive: false }
+  if (!envForcesInteractive(env) && hasNonInteractiveAncestor(chain)) {
+    return { remote: false, via: 'headless', nonInteractive: true }
+  }
+  return { remote: false, via: null, nonInteractive: false }
+}
+
+export function detectRemoteSession(env = process.env, options = {}) {
+  const { remote, via } = detectSessionMode(env, options)
+  return { remote, via: remote ? via : null }
 }
 
 export const REMOTE_CONTEXT = `<mobile-preview>
@@ -176,6 +370,7 @@ export function sessionContext(payload, detected, env = process.env) {
   if (changes.length) context = [context, ...changes].filter(Boolean).join('\n')
   writeMark(payload?.session_id, {
     remote: detected.remote, via: detected.via, contextDigest, contextRemote: isRemote, contextHtml: html,
+    ...(previous?.nonInteractive ? { nonInteractive: undefined } : {}),
     // Resuming must not replenish the session's correction budget.
     ...(payload?.source === 'clear' ? {
       blocks: 0, reportBlocks: 0, confirmAsks: 0, awaitingManualRemote: false, presentationTurn: null, lastPresentationTurn: null,
@@ -193,9 +388,13 @@ export function sessionContext(payload, detected, env = process.env) {
 // out again: one of them runs on every single turn.
 async function main() {
   const payload = await readPayload()
-  if (isSubagentPayload(payload)) return
-  const detected = detectRemoteSession()
+  if (isSubagentPayload(payload) || isNonInteractiveEnv(process.env)) return
+  const detected = detectSessionMode(process.env)
   if (payload?.session_id) pruneMarks()
+  if (detected.nonInteractive) {
+    if (payload?.session_id) writeMark(payload.session_id, { remote: false, via: detected.via, nonInteractive: true })
+    return
+  }
   const context = sessionContext(payload, detected)
   if (!context) return
   process.stdout.write(JSON.stringify({

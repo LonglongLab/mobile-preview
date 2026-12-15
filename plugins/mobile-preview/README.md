@@ -76,6 +76,14 @@ It supports local HTML artifacts in the IDE and remote previews through Happy.
 For `mp start`, `mp interaction ask` and `mp secret ask`, the agent uses
 `--foreground` with Antigravity’s `IsDaemon: true` to keep the command running.
 
+Non-interactive and automated CLI runs (`agy -p`/`--print`, `codex exec`, or
+processes with `MP_NONINTERACTIVE=1`, `NONINTERACTIVE=1`, or `CI=true`) skip
+presentation and delivery hooks (`SessionStart` hints, device confirmation,
+question redirection, and `Stop` HTML/decision prompts) while keeping
+`PreToolUse` secret protection active. Happy-driven remote sessions remain
+interactive; use `MP_NONINTERACTIVE=0` to force interactive hooks on or
+`MP_HTML=off` to override global HTML replies for one process.
+
 ### Claude Code and Codex
 
 Hook runs are not context injections: successful checks print nothing. Session

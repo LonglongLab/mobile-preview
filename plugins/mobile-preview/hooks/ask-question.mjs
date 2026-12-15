@@ -2,7 +2,8 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { readPayload } from './hook-io.mjs'
 import {
-  claimPresentationTurn, isSubagentPayload, readMark, remoteStatus, syncTurnDeviceMode,
+  claimPresentationTurn, isNonInteractiveEnv, isNonInteractiveMark, isSubagentPayload,
+  readMark, remoteStatus, syncTurnDeviceMode,
 } from './session-mark.mjs'
 import { weigh } from './cjk.mjs'
 import { decisionReason } from './prompt-policy.mjs'
@@ -62,9 +63,10 @@ export function decide({ tool_name: tool, tool_input: input } = {}, {
 
 async function main() {
   const payload = await readPayload()
-  if (!payload || isSubagentPayload(payload)) return
+  if (!payload || isSubagentPayload(payload) || isNonInteractiveEnv(process.env)) return
 
   const initialMark = readMark(payload?.session_id)
+  if (isNonInteractiveMark(initialMark, process.env)) return
   const mark = syncTurnDeviceMode(payload?.session_id, initialMark, { checkDesktop: true })
   const verdict = decide(payload, remoteStatus(mark))
   if (!verdict) return

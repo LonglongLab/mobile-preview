@@ -90,6 +90,7 @@ source_anchors:
 开关对本机所有会话生效，存在 `%LOCALAPPDATA%\mobile-preview\settings.json`。打开后，新会话开头会说明这条规则；
 AI 仍把长篇写在聊天里时，`Stop` hook 会退回让它改成页面。在电脑前，页面用宿主自己的方式打开或给出文件路径；
 可能不在电脑前时，用 `mp start --serve` 给远程链接。短回答、要复制的代码和日志不受影响。
+无交互/自动化会话（非 Happy 驱动的 `agy -p`/`--print`、`codex exec`，或设置了 `MP_NONINTERACTIVE=1`、`NONINTERACTIVE=1`、`CI=true`）会自动豁免所有表现与设备确认钩子（密钥保护照旧生效）；也可按进程设置 `MP_HTML=off` 单独关闭 HTML 回复。
 
 ## mp secret
 

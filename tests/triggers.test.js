@@ -1063,3 +1063,49 @@ test('Claude/Codex 子代理（agent_id）统一豁免表现拦截，但 PreTool
   }, env)
   assert.equal(JSON.parse(sec.stdout).hookSpecificOutput.permissionDecision, 'deny')
 })
+
+test('Claude/Codex 无交互环境变量与 nonInteractive 会话标记豁免全部表现钩子，保留密钥拦截，支持 MP_HTML 与 MP_NONINTERACTIVE=0 覆盖', () => {
+  const env = tempEnv()
+  writeSettings({ htmlReplies: true }, env)
+  writeDeviceMode('remote', {}, env)
+
+  for (const extra of [
+    { MP_NONINTERACTIVE: '1', HAPPY_PROJECT_ROOT: '/src/happy' },
+    { CI: 'true' },
+    { NONINTERACTIVE: '1' },
+    { MP_SECRET_REVIEW: '1' },
+  ]) {
+    const runEnv = { ...env, ...extra }
+    assert.equal(runHook('session-start.mjs', { session_id: 'ni-env' }, runEnv).stdout.trim(), '')
+    assert.equal(runHook('manual-confirm.mjs', { session_id: 'ni-env', prompt: '本机' }, runEnv).stdout.trim(), '')
+    assert.equal(runHook('ask-question.mjs', { session_id: 'ni-env', ...essayChoice }, runEnv).stdout.trim(), '')
+    assert.equal(
+      runHook('stop.mjs', { session_id: 'ni-env', last_assistant_message: `${REPORT}\nhttp://localhost:5173/` }, runEnv).stdout.trim(),
+      '',
+    )
+    assert.equal(readMark('ni-env', env), null)
+
+    const sec = runHook('pre-tool-use.mjs', {
+      session_id: 'ni-env', tool_name: 'Bash', tool_input: { command: 'mp secret run -- node -e 1' },
+    }, runEnv)
+    assert.equal(JSON.parse(sec.stdout).hookSpecificOutput.permissionDecision, 'deny')
+  }
+
+  // 会话标记 nonInteractive: true（例如 codex exec 在 SessionStart 写入）静默所有后续表现钩子；
+  // 显式 MP_NONINTERACTIVE=0 可强制恢复交互。
+  writeMark('ni-mark', { remote: false, nonInteractive: true, via: 'headless' }, env)
+  assert.equal(runHook('manual-confirm.mjs', { session_id: 'ni-mark', prompt: '本机' }, env).stdout.trim(), '')
+  assert.equal(runHook('ask-question.mjs', { session_id: 'ni-mark', ...essayChoice }, env).stdout.trim(), '')
+  assert.equal(runHook('stop.mjs', { session_id: 'ni-mark', last_assistant_message: REPORT }, env).stdout.trim(), '')
+  assert.equal(
+    JSON.parse(runHook('stop.mjs', { session_id: 'ni-mark', last_assistant_message: REPORT }, { ...env, MP_NONINTERACTIVE: '0' }).stdout).decision,
+    'block',
+  )
+
+  // MP_HTML 环境变量按进程覆盖全局 settings.json。
+  assert.equal(htmlRepliesOn({ ...env, MP_HTML: 'off' }), false)
+  assert.equal(htmlRepliesOn({ ...env, MP_HTML: '0' }), false)
+  writeSettings({ htmlReplies: false }, env)
+  assert.equal(htmlRepliesOn({ ...env, MP_HTML: 'on' }), true)
+  assert.equal(htmlRepliesOn({ ...env, MP_HTML: '1' }), true)
+})

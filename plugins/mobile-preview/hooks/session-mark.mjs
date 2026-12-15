@@ -239,6 +239,49 @@ function writeJsonAtomic(filePath, data) {
   }
 }
 
+const TRUTHY_ENV = /^(?:1|true|yes|on)$/i
+const FALSY_ENV = /^(?:0|false|no|off)$/i
+
+export function parseEnvFlag(value) {
+  const text = String(value ?? '').trim()
+  if (!text) return null
+  if (TRUTHY_ENV.test(text)) return true
+  if (FALSY_ENV.test(text)) return false
+  return null
+}
+
+// Explicit non-interactive / automated session detection.
+// Precedence:
+// 1. Explicit MP_NONINTERACTIVE=1|0 overrides everything (even Happy or CI).
+// 2. MP_SECRET_REVIEW=1 (mp's own headless reviewer) is always non-interactive.
+// 3. Live hard-remote signals (Happy, Claude Web/Bridge) are interactive phone
+//    sessions and are not silenced by ambient CI variables.
+// 4. Ambient NONINTERACTIVE=1 / CI=true indicate unattended automation.
+export function envNonInteractiveState(env = process.env) {
+  const explicit = parseEnvFlag(env.MP_NONINTERACTIVE)
+  if (explicit === true) return 'on'
+  if (explicit === false) return 'off'
+  if (parseEnvFlag(env.MP_SECRET_REVIEW) === true) return 'on'
+  if (envSaysHardRemote(env)) return null
+  if (parseEnvFlag(env.NONINTERACTIVE) === true || parseEnvFlag(env.CI) === true) return 'on'
+  return null
+}
+
+export function isNonInteractiveEnv(env = process.env) {
+  return envNonInteractiveState(env) === 'on'
+}
+
+export function envForcesInteractive(env = process.env) {
+  return envNonInteractiveState(env) === 'off'
+}
+
+export function isNonInteractiveMark(mark, env = process.env) {
+  const state = envNonInteractiveState(env)
+  if (state === 'on') return true
+  if (state === 'off') return false
+  return mark?.nonInteractive === true
+}
+
 export function isSubagentPayload(payload) {
   return Boolean(payload?.agent_id)
     || Boolean(payload?.parentConversationId)
@@ -430,5 +473,7 @@ export function writeSettings(patch, env = process.env) {
 }
 
 export function htmlRepliesOn(env = process.env) {
+  const override = parseEnvFlag(env.MP_HTML)
+  if (override !== null) return override
   return readSettings(env).htmlReplies === true
 }
